@@ -38,7 +38,7 @@ dev = [
 ]
 
 [project.urls]
-Repository = "https://github.com/abg11hani235-commits/-Manee-.git"
+Repository = "https://github.com/abg11hani235-commits/Manee-AR.git"
 
 [tool.hatch.build.targets.wheel]
 packages = ["manee"]

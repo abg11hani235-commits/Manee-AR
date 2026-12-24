@@ -2,7 +2,7 @@
 
 > **Manee (مَنيع)** is a low-latency, production-grade **Arabic AI Guardrails & MENA PII Vault** (Python SDK + OpenAI-compatible Guardrails Proxy + RTL Audit Dashboard) engineered for **PDPL** (Saudi PDPL, UAE Federal Decree-Law No. 45/2021, Egypt Data Protection Law No. 151/2020) and **GDPR** compliance across Egypt, Saudi Arabia, and the UAE.
 
-- **Repository:** `https://github.com/abg11hani235-commits/-Manee-.git`
+- **Repository:** `https://github.com/abg11hani235-commits/Manee-AR.git`
 - **Runtime:** Python 3.12+, Pydantic v2, `cryptography` (Fernet), optional `redis` async backend
 - **Phase 1 Performance Target:** `< 15ms` PII scan & anonymization on realistic Arabic customer-support paragraphs (zero paid API keys, zero multi-GB model downloads)
 
