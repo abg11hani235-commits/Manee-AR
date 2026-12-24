@@ -1,5 +1,10 @@
 """Manee (مَنيع) — Arabic AI Guardrails & MENA PII Vault."""
 
+from manee.guardrails.injection import (
+    GuardrailAction,
+    GuardrailVerdict,
+    PromptInjectionDetector,
+)
 from manee.nlp.normalizer import (
     ArabicNormalizer,
     NormalizationOptions,
@@ -17,9 +22,9 @@ from manee.pii.vault import (
     RedisVaultStore,
     StreamDeanonymizer,
 )
-from manee.sdk import ManeeGuard, ManeeVault
+from manee.sdk import GuardEvaluationResult, ManeeGuard, ManeeVault
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
@@ -27,6 +32,9 @@ __all__ = [
     "ArabicNormalizer",
     "BaseVaultStore",
     "EntityType",
+    "GuardEvaluationResult",
+    "GuardrailAction",
+    "GuardrailVerdict",
     "InMemoryVaultStore",
     "MENAPIIDetector",
     "ManeeGuard",
@@ -35,6 +43,7 @@ __all__ = [
     "NormalizedText",
     "PIIMatch",
     "PIIVault",
+    "PromptInjectionDetector",
     "RedisVaultStore",
     "StreamDeanonymizer",
     "VaultRedaction",

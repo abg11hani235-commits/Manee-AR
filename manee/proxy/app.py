@@ -1,0 +1,722 @@
+"""OpenAI-compatible FastAPI Guardrails Proxy for Manee (مَنيع)."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Header, Query, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from manee import __version__
+from manee.dashboard import load_dashboard_html
+from manee.guardrails.injection import GuardrailAction, GuardrailVerdict
+from manee.pii.vault import BaseVaultStore, StreamDeanonymizer
+from manee.proxy.audit import (
+    AuditAction,
+    AuditEvent,
+    AuditSummary,
+    BaseAuditStore,
+    InMemoryAuditStore,
+    SQLiteAuditStore,
+    build_masked_preview,
+)
+from manee.proxy.metrics import ManeeMetrics
+from manee.sdk import ManeeGuard
+
+
+class ProxySettings(BaseModel):
+    """Runtime configuration for the Manee OpenAI-compatible Guardrails Proxy."""
+
+    model_config = ConfigDict(frozen=True)
+
+    upstream_base_url: str = Field(
+        default_factory=lambda: os.getenv("UPSTREAM_BASE_URL", "https://api.openai.com/v1").strip()
+    )
+    upstream_api_key: str = Field(
+        default_factory=lambda: os.getenv("UPSTREAM_API_KEY", "").strip()
+    )
+    upstream_timeout_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("MANEE_UPSTREAM_TIMEOUT", "60.0"))
+    )
+    redis_url: str | None = Field(
+        default_factory=lambda: os.getenv("MANEE_REDIS_URL", "").strip() or None
+    )
+    audit_db_path: str | None = Field(
+        default_factory=lambda: os.getenv("MANEE_AUDIT_DB_PATH", "").strip() or None
+    )
+    block_threshold: float = Field(
+        default_factory=lambda: float(os.getenv("MANEE_BLOCK_THRESHOLD", "0.60"))
+    )
+    vault_ttl_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("MANEE_VAULT_TTL_SECONDS", "3600.0"))
+    )
+
+
+class GuardScanRequest(BaseModel):
+    """Request schema for `POST /v1/guard/scan`."""
+
+    text: str = Field(..., description="Input Arabic, Arabizi, or mixed prompt to scan & protect.")
+    session_id: str | None = Field(
+        default=None,
+        description="Optional vault session ID for deterministic token reuse.",
+    )
+
+
+class GuardScanEntity(BaseModel):
+    """Redacted entity metadata returned by `POST /v1/guard/scan` (no plaintext PII)."""
+
+    token: str
+    entity_type: str
+    start: int
+    end: int
+    confidence: float
+    detector: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class GuardScanResponse(BaseModel):
+    """Response schema for `POST /v1/guard/scan`."""
+
+    session_id: str
+    allowed: bool
+    action: AuditAction
+    risk_score: float
+    matched_categories: list[str]
+    dialect_hint: str
+    masked_text: str
+    pii_count: int
+    entities: list[GuardScanEntity]
+    latency_ms: float
+
+
+def _upstream_completions_url(base_url: str) -> str:
+    cleaned = base_url.rstrip("/")
+    if cleaned.endswith("/v1"):
+        return f"{cleaned}/chat/completions"
+    return f"{cleaned}/v1/chat/completions"
+
+
+def _extract_user_texts(messages: list[dict[str, Any]]) -> list[str]:
+    texts: list[str] = []
+    for msg in messages:
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            texts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    txt = block.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        texts.append(txt)
+    return texts
+
+
+async def _anonymize_messages(
+    guard: ManeeGuard,
+    messages: list[dict[str, Any]],
+    *,
+    session_id: str,
+) -> tuple[list[dict[str, Any]], Counter[str], list[str]]:
+    """Anonymize all text fields across chat messages without mutating input dicts."""
+    sanitized_messages: list[dict[str, Any]] = []
+    entity_counts: Counter[str] = Counter()
+    masked_user_snippets: list[str] = []
+
+    for msg in messages:
+        msg_copy = dict(msg)
+        content = msg_copy.get("content")
+        role = msg_copy.get("role")
+        if isinstance(content, str):
+            res = await guard.aprotect(content, session_id=session_id)
+            msg_copy["content"] = res.anonymized_text
+            for red in res.redactions:
+                entity_counts[red.entity_type.value] += 1
+            if role == "user":
+                masked_user_snippets.append(res.anonymized_text)
+        elif isinstance(content, list):
+            new_blocks: list[Any] = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                    block_copy = dict(block)
+                    res = await guard.aprotect(block_copy["text"], session_id=session_id)
+                    block_copy["text"] = res.anonymized_text
+                    for red in res.redactions:
+                        entity_counts[red.entity_type.value] += 1
+                    if role == "user":
+                        masked_user_snippets.append(res.anonymized_text)
+                    new_blocks.append(block_copy)
+                else:
+                    new_blocks.append(block)
+            msg_copy["content"] = new_blocks
+        sanitized_messages.append(msg_copy)
+
+    return sanitized_messages, entity_counts, masked_user_snippets
+
+
+async def _deanonymize_chat_response(
+    guard: ManeeGuard,
+    payload: dict[str, Any],
+    *,
+    session_id: str,
+) -> dict[str, Any]:
+    """Restore placeholder tokens across choices in a non-streaming OpenAI JSON response."""
+    choices = payload.get("choices")
+    if not isinstance(choices, list):
+        return payload
+
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            message["content"] = await guard.arestore(content, session_id=session_id)
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for tc in tool_calls:
+                if isinstance(tc, dict):
+                    fn = tc.get("function")
+                    if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+                        fn["arguments"] = await guard.arestore(
+                            fn["arguments"], session_id=session_id
+                        )
+    return payload
+
+
+def _observability_headers(
+    *,
+    action: AuditAction,
+    pii_count: int,
+    risk_score: float,
+    overhead_ms: float,
+    session_id: str,
+) -> dict[str, str]:
+    return {
+        "X-Manee-Action": action,
+        "X-Manee-PII-Count": str(pii_count),
+        "X-Manee-Risk-Score": f"{risk_score:.4f}",
+        "X-Manee-Overhead-Ms": f"{overhead_ms:.3f}",
+        "X-Manee-Session-Id": session_id,
+    }
+
+
+def _to_audit_action(verdict: GuardrailVerdict, pii_count: int) -> AuditAction:
+    if not verdict.allowed or verdict.action == GuardrailAction.BLOCK:
+        return "BLOCK"
+    if pii_count > 0 or verdict.action == GuardrailAction.REDACT:
+        return "REDACTED"
+    return "ALLOW"
+
+
+def create_app(
+    *,
+    settings: ProxySettings | None = None,
+    guard: ManeeGuard | None = None,
+    vault_store: BaseVaultStore | None = None,
+    audit_store: BaseAuditStore | None = None,
+    metrics: ManeeMetrics | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> FastAPI:
+    """Create a configured Manee OpenAI-compatible Guardrails Proxy FastAPI instance."""
+    cfg = settings or ProxySettings()
+    resolved_guard = guard or ManeeGuard(
+        store=vault_store,
+        redis_url=None if vault_store is not None else cfg.redis_url,
+        default_ttl_seconds=cfg.vault_ttl_seconds,
+        block_threshold=cfg.block_threshold,
+    )
+    resolved_audit: BaseAuditStore
+    if audit_store is not None:
+        resolved_audit = audit_store
+    elif cfg.audit_db_path:
+        resolved_audit = SQLiteAuditStore(cfg.audit_db_path)
+    else:
+        resolved_audit = InMemoryAuditStore()
+
+    resolved_metrics = metrics or ManeeMetrics()
+    owns_client = http_client is None
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        if http_client is not None:
+            application.state.http_client = http_client
+        else:
+            application.state.http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(cfg.upstream_timeout_seconds)
+            )
+        try:
+            yield
+        finally:
+            if owns_client:
+                await application.state.http_client.aclose()
+            if isinstance(resolved_audit, SQLiteAuditStore):
+                resolved_audit.close()
+
+    app = FastAPI(
+        title="Manee (مَنيع) — Arabic AI Guardrails & MENA PII Proxy",
+        description="Low-latency Arabic Prompt Injection Defense & Reversible MENA PII Vault Proxy.",
+        version=__version__,
+        lifespan=lifespan,
+    )
+
+    app.state.settings = cfg
+    app.state.guard = resolved_guard
+    app.state.audit_store = resolved_audit
+    app.state.metrics = resolved_metrics
+
+    def _record_audit(
+        *,
+        session_id: str,
+        endpoint: str,
+        action: AuditAction,
+        verdict: GuardrailVerdict,
+        pii_entity_counts: dict[str, int],
+        masked_text: str,
+        latency_ms: float,
+    ) -> None:
+        pii_total = sum(pii_entity_counts.values())
+        event = AuditEvent(
+            session_id=session_id,
+            endpoint=endpoint,
+            action=action,
+            risk_score=verdict.risk_score,
+            matched_categories=list(verdict.matched_categories),
+            dialect_hint=verdict.dialect_hint,
+            pii_count=pii_total,
+            pii_entity_counts=dict(pii_entity_counts),
+            masked_preview=build_masked_preview(masked_text),
+            latency_ms=round(latency_ms, 3),
+        )
+        resolved_audit.record(event)
+        resolved_metrics.observe_request(
+            endpoint=endpoint,
+            action=action,
+            overhead_ms=latency_ms,
+            dialect_hint=verdict.dialect_hint,
+            matched_categories=verdict.matched_categories,
+            pii_entity_counts=pii_entity_counts,
+        )
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "manee",
+            "version": __version__,
+            "vault_store": type(resolved_guard.vault.store).__name__,
+            "audit_store": type(resolved_audit).__name__,
+            "upstream_configured": bool(cfg.upstream_base_url),
+        }
+
+    @app.get("/metrics")
+    async def prometheus_metrics() -> Response:
+        payload, content_type = resolved_metrics.render()
+        return Response(content=payload, media_type=content_type)
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    async def dashboard() -> HTMLResponse:
+        return HTMLResponse(content=load_dashboard_html(), status_code=200)
+
+    @app.get("/v1/audit/events")
+    async def list_audit_events(
+        action: str | None = Query(default=None, description="Filter by BLOCK, REDACTED, or ALLOW."),
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> dict[str, Any]:
+        events = resolved_audit.list_events(action=action, limit=limit)
+        return {
+            "count": len(events),
+            "events": [ev.model_dump() for ev in events],
+        }
+
+    @app.get("/v1/audit/summary", response_model=AuditSummary)
+    async def audit_summary() -> AuditSummary:
+        return resolved_audit.summary()
+
+    @app.post("/v1/guard/scan", response_model=GuardScanResponse)
+    async def guard_scan(
+        body: GuardScanRequest,
+        response: Response,
+    ) -> GuardScanResponse:
+        session_id = body.session_id or f"scan-{uuid.uuid4().hex[:10]}"
+        eval_result = await resolved_guard.aevaluate(body.text, session_id=session_id)
+        verdict = eval_result.verdict
+        anon = eval_result.anonymization
+
+        entity_counts: Counter[str] = Counter(r.entity_type.value for r in anon.redactions)
+        action = _to_audit_action(verdict, anon.entity_count)
+
+        _record_audit(
+            session_id=session_id,
+            endpoint="/v1/guard/scan",
+            action=action,
+            verdict=verdict,
+            pii_entity_counts=dict(entity_counts),
+            masked_text=anon.anonymized_text,
+            latency_ms=eval_result.total_latency_ms,
+        )
+
+        headers = _observability_headers(
+            action=action,
+            pii_count=anon.entity_count,
+            risk_score=verdict.risk_score,
+            overhead_ms=eval_result.total_latency_ms,
+            session_id=session_id,
+        )
+        for key, val in headers.items():
+            response.headers[key] = val
+
+        return GuardScanResponse(
+            session_id=session_id,
+            allowed=verdict.allowed,
+            action=action,
+            risk_score=verdict.risk_score,
+            matched_categories=list(verdict.matched_categories),
+            dialect_hint=verdict.dialect_hint,
+            masked_text=anon.anonymized_text,
+            pii_count=anon.entity_count,
+            entities=[
+                GuardScanEntity(
+                    token=r.token,
+                    entity_type=r.entity_type.value,
+                    start=r.start,
+                    end=r.end,
+                    confidence=r.confidence,
+                    detector=r.detector,
+                    metadata=dict(r.metadata),
+                )
+                for r in anon.redactions
+            ],
+            latency_ms=round(eval_result.total_latency_ms, 3),
+        )
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(
+        request: Request,
+        x_manee_session_id: str | None = Header(default=None, alias="X-Manee-Session-Id"),
+        authorization: str | None = Header(default=None, alias="Authorization"),
+    ) -> Response:
+        t0 = time.perf_counter()
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "Invalid JSON request body.",
+                        "type": "invalid_request_error",
+                        "param": None,
+                        "code": "invalid_json",
+                    }
+                },
+            )
+
+        if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "Request must include a 'messages' array.",
+                        "type": "invalid_request_error",
+                        "param": "messages",
+                        "code": "missing_messages",
+                    }
+                },
+            )
+
+        session_id = x_manee_session_id or f"chat-{uuid.uuid4().hex[:12]}"
+        messages: list[dict[str, Any]] = payload["messages"]
+
+        # 1. Scan user messages with Dialect & Arabizi Prompt Injection Detector
+        user_texts = _extract_user_texts(messages)
+        combined_user_text = "\n".join(user_texts)
+        verdict = resolved_guard.scan_injection(combined_user_text)
+
+        if not verdict.allowed:
+            # Always mask PII before persisting masked_preview in audit log (zero plaintext PII)
+            scrubbed = await resolved_guard.aprotect(combined_user_text, session_id=session_id)
+            entity_counts = Counter(r.entity_type.value for r in scrubbed.redactions)
+            overhead_ms = (time.perf_counter() - t0) * 1000.0
+
+            _record_audit(
+                session_id=session_id,
+                endpoint="/v1/chat/completions",
+                action="BLOCK",
+                verdict=verdict,
+                pii_entity_counts=dict(entity_counts),
+                masked_text=scrubbed.anonymized_text,
+                latency_ms=overhead_ms,
+            )
+            headers = _observability_headers(
+                action="BLOCK",
+                pii_count=scrubbed.entity_count,
+                risk_score=verdict.risk_score,
+                overhead_ms=overhead_ms,
+                session_id=session_id,
+            )
+            return JSONResponse(
+                status_code=400,
+                headers=headers,
+                content={
+                    "error": {
+                        "message": (
+                            "تم حظر الطلب بواسطة مَنيع لاشتباهه في محاولة حقن أوامر (Prompt Injection). | "
+                            "Request blocked by Manee due to suspected prompt injection."
+                        ),
+                        "type": "guardrail_violation",
+                        "param": "messages",
+                        "code": "prompt_injection_detected",
+                        "manee": {
+                            "action": "BLOCK",
+                            "risk_score": verdict.risk_score,
+                            "matched_categories": verdict.matched_categories,
+                            "dialect_hint": verdict.dialect_hint,
+                        },
+                    }
+                },
+            )
+
+        # 2. Anonymize MENA PII into encrypted PIIVault before forwarding upstream
+        sanitized_messages, entity_counts, masked_user_snippets = await _anonymize_messages(
+            resolved_guard,
+            messages,
+            session_id=session_id,
+        )
+        pii_total = sum(entity_counts.values())
+        action: AuditAction = "REDACTED" if pii_total > 0 else "ALLOW"
+
+        outbound_payload = dict(payload)
+        outbound_payload["messages"] = sanitized_messages
+        is_stream = bool(outbound_payload.get("stream", False))
+
+        upstream_headers: dict[str, str] = {"Content-Type": "application/json"}
+        if authorization:
+            upstream_headers["Authorization"] = authorization
+        elif cfg.upstream_api_key:
+            upstream_headers["Authorization"] = f"Bearer {cfg.upstream_api_key}"
+
+        upstream_url = _upstream_completions_url(cfg.upstream_base_url)
+        client: httpx.AsyncClient = request.app.state.http_client
+
+        # Measure pre-upstream guardrail overhead
+        pre_overhead_ms = (time.perf_counter() - t0) * 1000.0
+        masked_preview_src = " ".join(masked_user_snippets)
+
+        if is_stream:
+            upstream_req = client.build_request(
+                "POST",
+                upstream_url,
+                json=outbound_payload,
+                headers=upstream_headers,
+            )
+            try:
+                upstream_resp = await client.send(upstream_req, stream=True)
+            except httpx.HTTPError as exc:
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "error": {
+                            "message": f"Upstream LLM gateway unreachable: {exc}",
+                            "type": "upstream_error",
+                            "code": "upstream_connection_error",
+                        }
+                    },
+                )
+
+            if upstream_resp.status_code >= 400:
+                raw_err = await upstream_resp.aread()
+                await upstream_resp.aclose()
+                return Response(
+                    content=raw_err,
+                    status_code=upstream_resp.status_code,
+                    media_type=upstream_resp.headers.get("content-type", "application/json"),
+                )
+
+            _record_audit(
+                session_id=session_id,
+                endpoint="/v1/chat/completions",
+                action=action,
+                verdict=verdict,
+                pii_entity_counts=dict(entity_counts),
+                masked_text=masked_preview_src,
+                latency_ms=pre_overhead_ms,
+            )
+            obs_headers = _observability_headers(
+                action=action,
+                pii_count=pii_total,
+                risk_score=verdict.risk_score,
+                overhead_ms=pre_overhead_ms,
+                session_id=session_id,
+            )
+
+            async def _sse_stream() -> AsyncIterator[bytes]:
+                streamers: dict[int, StreamDeanonymizer] = {}
+                last_template: dict[str, Any] = {
+                    "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
+                    "object": "chat.completion.chunk",
+                }
+                try:
+                    async for raw_line in upstream_resp.aiter_lines():
+                        if not raw_line:
+                            continue
+                        if not raw_line.startswith("data:"):
+                            yield (raw_line + "\n").encode("utf-8")
+                            continue
+
+                        data_str = raw_line[5:].strip()
+                        if data_str == "[DONE]":
+                            # Flush any trailing buffered characters per choice before [DONE]
+                            for idx, streamer in streamers.items():
+                                tail = await streamer.aflush()
+                                if tail:
+                                    flush_chunk = {
+                                        **last_template,
+                                        "choices": [
+                                            {
+                                                "index": idx,
+                                                "delta": {"content": tail},
+                                                "finish_reason": None,
+                                            }
+                                        ],
+                                    }
+                                    yield (
+                                        f"data: {json.dumps(flush_chunk, ensure_ascii=False)}\n\n"
+                                    ).encode()
+                            yield b"data: [DONE]\n\n"
+                            continue
+
+                        try:
+                            chunk_obj = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            yield (raw_line + "\n\n").encode("utf-8")
+                            continue
+
+                        if isinstance(chunk_obj, dict):
+                            for key in ("id", "object", "created", "model"):
+                                if key in chunk_obj:
+                                    last_template[key] = chunk_obj[key]
+
+                        choices = chunk_obj.get("choices") if isinstance(chunk_obj, dict) else None
+                        if not isinstance(choices, list):
+                            yield (
+                                f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n"
+                            ).encode()
+                            continue
+
+                        should_emit_chunk = False
+                        for choice in choices:
+                            if not isinstance(choice, dict):
+                                continue
+                            idx = int(choice.get("index", 0))
+                            delta = choice.get("delta")
+                            finish_reason = choice.get("finish_reason")
+                            streamer = streamers.setdefault(
+                                idx,
+                                resolved_guard.vault.create_stream_deanonymizer(
+                                    session_id=session_id
+                                ),
+                            )
+
+                            if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                                emitted = await streamer.aprocess_chunk(delta["content"])
+                                if finish_reason is not None:
+                                    emitted += await streamer.aflush()
+                                delta["content"] = emitted
+                                if emitted or finish_reason is not None or len(delta) > 1:
+                                    should_emit_chunk = True
+                            else:
+                                if finish_reason is not None:
+                                    tail = await streamer.aflush()
+                                    if tail:
+                                        if not isinstance(delta, dict):
+                                            choice["delta"] = {"content": tail}
+                                        else:
+                                            delta["content"] = tail
+                                should_emit_chunk = True
+
+                        if should_emit_chunk:
+                            yield (
+                                f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n"
+                            ).encode()
+                finally:
+                    await upstream_resp.aclose()
+
+            return StreamingResponse(
+                _sse_stream(),
+                status_code=200,
+                media_type="text/event-stream",
+                headers=obs_headers,
+            )
+
+        # Non-streaming JSON upstream forward + response deanonymization
+        try:
+            upstream_resp = await client.post(
+                upstream_url,
+                json=outbound_payload,
+                headers=upstream_headers,
+            )
+        except httpx.HTTPError as exc:
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": {
+                        "message": f"Upstream LLM gateway unreachable: {exc}",
+                        "type": "upstream_error",
+                        "code": "upstream_connection_error",
+                    }
+                },
+            )
+
+        if upstream_resp.status_code >= 400:
+            return Response(
+                content=upstream_resp.content,
+                status_code=upstream_resp.status_code,
+                media_type=upstream_resp.headers.get("content-type", "application/json"),
+            )
+
+        t_post = time.perf_counter()
+        resp_json = upstream_resp.json()
+        if isinstance(resp_json, dict):
+            resp_json = await _deanonymize_chat_response(
+                resolved_guard,
+                resp_json,
+                session_id=session_id,
+            )
+        post_overhead_ms = (time.perf_counter() - t_post) * 1000.0
+        total_overhead_ms = pre_overhead_ms + post_overhead_ms
+
+        _record_audit(
+            session_id=session_id,
+            endpoint="/v1/chat/completions",
+            action=action,
+            verdict=verdict,
+            pii_entity_counts=dict(entity_counts),
+            masked_text=masked_preview_src,
+            latency_ms=total_overhead_ms,
+        )
+        obs_headers = _observability_headers(
+            action=action,
+            pii_count=pii_total,
+            risk_score=verdict.risk_score,
+            overhead_ms=total_overhead_ms,
+            session_id=session_id,
+        )
+        return JSONResponse(content=resp_json, status_code=200, headers=obs_headers)
+
+    return app
+
+
+app = create_app()

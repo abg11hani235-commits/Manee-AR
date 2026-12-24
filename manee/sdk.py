@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from manee.guardrails.injection import (
+    GuardrailAction,
+    GuardrailVerdict,
+    PromptInjectionDetector,
+)
 from manee.nlp.normalizer import ArabicNormalizer, NormalizationOptions
 from manee.pii.detectors import MENAPIIDetector
 from manee.pii.models import AnonymizationResult, EntityType, PIIMatch
@@ -22,6 +30,28 @@ def _resolve_env_key(encryption_key: bytes | str | None) -> bytes | str | None:
         return encryption_key
     env_key = os.getenv("MANEE_VAULT_KEY", "").strip()
     return env_key if env_key else None
+
+
+class GuardEvaluationResult(BaseModel):
+    """Combined prompt-injection + MENA PII anonymization result from `ManeeGuard`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    verdict: GuardrailVerdict
+    anonymization: AnonymizationResult
+    total_latency_ms: float = Field(ge=0.0)
+
+    @property
+    def allowed(self) -> bool:
+        return self.verdict.allowed
+
+    @property
+    def action(self) -> GuardrailAction:
+        return self.verdict.action
+
+    @property
+    def masked_text(self) -> str:
+        return self.anonymization.anonymized_text
 
 
 class ManeeVault:
@@ -141,12 +171,14 @@ class ManeeVault:
 
 
 class ManeeGuard:
-    """Unified Manee guardrails facade (Phase 1 PII Vault; extensible for Phase 2 injection guard)."""
+    """Unified Manee guardrails facade combining Dialect/Arabizi Injection Defense + PII Vault."""
 
     def __init__(
         self,
         *,
         vault: ManeeVault | None = None,
+        injection_detector: PromptInjectionDetector | None = None,
+        block_threshold: float = 0.60,
         encryption_key: bytes | str | None = None,
         store: BaseVaultStore | None = None,
         redis_url: str | None = None,
@@ -161,6 +193,70 @@ class ManeeGuard:
             default_ttl_seconds=default_ttl_seconds,
             enabled_entities=enabled_entities,
             normalization_options=normalization_options,
+        )
+        self.injection_detector = injection_detector or PromptInjectionDetector(
+            block_threshold=block_threshold,
+            normalizer=self.vault.detector.normalizer,
+        )
+
+    def scan_injection(self, text: str) -> GuardrailVerdict:
+        """Run the hybrid Dialect & Arabizi prompt-injection detector on *text*."""
+        return self.injection_detector.scan(text)
+
+    def evaluate(
+        self,
+        text: str,
+        *,
+        session_id: str = "default",
+        ttl_seconds: float | None = None,
+    ) -> GuardEvaluationResult:
+        """Run both prompt-injection defense and MENA PII redaction synchronously.
+
+        Note: PII is always masked in `anonymization.anonymized_text` even when blocked
+        so callers can safely log the masked preview without leaking plaintext PII.
+        """
+        t0 = time.perf_counter()
+        raw_verdict = self.injection_detector.scan(text)
+        anon = self.vault.anonymize(text, session_id=session_id, ttl_seconds=ttl_seconds)
+
+        if not raw_verdict.allowed:
+            verdict = raw_verdict
+        elif anon.entity_count > 0:
+            verdict = raw_verdict.model_copy(update={"action": GuardrailAction.REDACT})
+        else:
+            verdict = raw_verdict
+
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        return GuardEvaluationResult(
+            verdict=verdict,
+            anonymization=anon,
+            total_latency_ms=total_ms,
+        )
+
+    async def aevaluate(
+        self,
+        text: str,
+        *,
+        session_id: str = "default",
+        ttl_seconds: float | None = None,
+    ) -> GuardEvaluationResult:
+        """Async combined prompt-injection + MENA PII redaction evaluation."""
+        t0 = time.perf_counter()
+        raw_verdict = self.injection_detector.scan(text)
+        anon = await self.vault.aanonymize(text, session_id=session_id, ttl_seconds=ttl_seconds)
+
+        if not raw_verdict.allowed:
+            verdict = raw_verdict
+        elif anon.entity_count > 0:
+            verdict = raw_verdict.model_copy(update={"action": GuardrailAction.REDACT})
+        else:
+            verdict = raw_verdict
+
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        return GuardEvaluationResult(
+            verdict=verdict,
+            anonymization=anon,
+            total_latency_ms=total_ms,
         )
 
     def protect(

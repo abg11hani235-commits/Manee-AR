@@ -7,11 +7,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Create a non-root user for fail-closed container execution
+# Non-root user for fail-closed container execution
 RUN groupadd --gid 10001 manee \
     && useradd --uid 10001 --gid manee --shell /usr/sbin/nologin --create-home manee
 
-COPY pyproject.toml SPEC.md ./
+COPY pyproject.toml README.md SPEC.md ./
 COPY manee ./manee
 
 RUN pip install --upgrade pip \
@@ -20,5 +20,6 @@ RUN pip install --upgrade pip \
 
 USER manee
 
-# Default health check verifying package import in Phase 1
-CMD ["python", "-c", "import manee; print(f'Manee v{manee.__version__} ready')"]
+EXPOSE 8080
+
+CMD ["uvicorn", "manee.proxy.app:app", "--host", "0.0.0.0", "--port", "8080"]
