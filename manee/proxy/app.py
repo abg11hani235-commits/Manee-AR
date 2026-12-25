@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, Header, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,6 +32,13 @@ from manee.proxy.audit import (
 )
 from manee.proxy.metrics import ManeeMetrics
 from manee.sdk import ManeeGuard
+
+
+def _parse_cors_origins() -> list[str]:
+    raw = os.getenv("MANEE_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").strip()
+    if not raw:
+        return ["http://localhost:3000", "http://127.0.0.1:3000"]
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
 class ProxySettings(BaseModel):
@@ -59,6 +67,7 @@ class ProxySettings(BaseModel):
     vault_ttl_seconds: float = Field(
         default_factory=lambda: float(os.getenv("MANEE_VAULT_TTL_SECONDS", "3600.0"))
     )
+    cors_origins: list[str] = Field(default_factory=_parse_cors_origins)
 
 
 class GuardScanRequest(BaseModel):
@@ -68,6 +77,10 @@ class GuardScanRequest(BaseModel):
     session_id: str | None = Field(
         default=None,
         description="Optional vault session ID for deterministic token reuse.",
+    )
+    include_rehydration_preview: bool = Field(
+        default=False,
+        description="When True and allowed, simulate a masked LLM reply and restore it via StreamDeanonymizer.",
     )
 
 
@@ -96,6 +109,8 @@ class GuardScanResponse(BaseModel):
     pii_count: int
     entities: list[GuardScanEntity]
     latency_ms: float
+    simulated_llm_masked_reply: str | None = None
+    rehydrated_preview: str | None = None
 
 
 def _upstream_completions_url(base_url: str) -> str:
@@ -272,6 +287,21 @@ def create_app(
         lifespan=lifespan,
     )
 
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(cfg.cors_origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[
+            "X-Manee-Action",
+            "X-Manee-PII-Count",
+            "X-Manee-Risk-Score",
+            "X-Manee-Overhead-Ms",
+            "X-Manee-Session-Id",
+        ],
+    )
+
     app.state.settings = cfg
     app.state.guard = resolved_guard
     app.state.audit_store = resolved_audit
@@ -378,6 +408,35 @@ def create_app(
         for key, val in headers.items():
             response.headers[key] = val
 
+        simulated_llm_masked_reply: str | None = None
+        rehydrated_preview: str | None = None
+        if body.include_rehydration_preview and verdict.allowed:
+            unique_tokens = list(dict.fromkeys(r.token for r in anon.redactions))
+            if unique_tokens:
+                joined_tokens = " ، ".join(unique_tokens)
+                simulated_llm_masked_reply = (
+                    f"تم التحقق من الطلب بنجاح باستخدام الرموز المشفّرة: {joined_tokens}. "
+                    "لم يتم إرسال أي بيانات شخصية أصلية إلى مزود النموذج السحابي."
+                )
+
+                async def _tiny_chunks(payload: str) -> AsyncIterator[str]:
+                    for idx in range(0, len(payload), 4):
+                        yield payload[idx : idx + 4]
+
+                restored_parts = [
+                    piece
+                    async for piece in resolved_guard.astream_restore(
+                        _tiny_chunks(simulated_llm_masked_reply),
+                        session_id=session_id,
+                    )
+                ]
+                rehydrated_preview = "".join(restored_parts)
+            else:
+                simulated_llm_masked_reply = (
+                    "النص آمن ولا يحتوي على بيانات شخصية حساسة. تم تمرير الطلب مباشرة."
+                )
+                rehydrated_preview = simulated_llm_masked_reply
+
         return GuardScanResponse(
             session_id=session_id,
             allowed=verdict.allowed,
@@ -400,6 +459,8 @@ def create_app(
                 for r in anon.redactions
             ],
             latency_ms=round(eval_result.total_latency_ms, 3),
+            simulated_llm_masked_reply=simulated_llm_masked_reply,
+            rehydrated_preview=rehydrated_preview,
         )
 
     @app.post("/v1/chat/completions")

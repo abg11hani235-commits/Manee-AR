@@ -297,3 +297,47 @@ async def test_guard_scan_audit_dashboard_and_prometheus_metrics(tmp_path: Path)
     assert b"2023456789" not in raw_db_bytes
     assert b"AE070331234567890123456" not in raw_db_bytes
     assert "أحمد علي".encode() not in raw_db_bytes
+
+
+async def test_cors_middleware_and_scan_rehydration_preview() -> None:
+    app, audit_store = _make_test_app()
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Preflight OPTIONS from Next.js localhost:3000
+            preflight = await client.options(
+                "/v1/guard/scan",
+                headers={
+                    "Origin": "http://localhost:3000",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+            # 2. Scan with include_rehydration_preview=True exercises StreamDeanonymizer round-trip
+            scan = await client.post(
+                "/v1/guard/scan",
+                headers={"Origin": "http://localhost:3000"},
+                json={
+                    "text": "اسمي أحمد عبد الرحمن، رقمي القومي ٢٩٩٠١٠١٠١١٢٣٤٥",
+                    "include_rehydration_preview": True,
+                },
+            )
+            assert scan.status_code == 200
+            assert scan.headers.get("access-control-allow-origin") == "http://localhost:3000"
+            data = scan.json()
+            assert data["action"] == "REDACTED"
+            assert "<AR_NAME_1>" in data["simulated_llm_masked_reply"]
+            assert "<EG_NATIONAL_ID_1>" in data["simulated_llm_masked_reply"]
+            assert "٢٩٩٠١٠١٠١١٢٣٤٥" not in data["simulated_llm_masked_reply"]
+            assert "أحمد عبد الرحمن" in data["rehydrated_preview"]
+            assert "٢٩٩٠١٠١٠١١٢٣٤٥" in data["rehydrated_preview"]
+
+    # Audit store still holds zero plaintext PII
+    events = audit_store.list_events()
+    assert len(events) == 1
+    assert "٢٩٩٠١٠١٠١١٢٣٤٥" not in events[0].masked_preview
+

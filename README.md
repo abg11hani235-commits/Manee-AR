@@ -78,29 +78,43 @@ assert not result.allowed  # BLOCK (dialect_hint='code_switch', risk_score >= 0.
 
 ---
 
-## Guardrails Proxy & Arabic RTL Dashboard Quickstart
+## Guardrails Proxy & Arabic RTL Security Console Quickstart
 
-### Local (`uvicorn`)
+### 1. Run Backend Proxy (`uvicorn`)
 
 ```bash
 cp .env.example .env
 # Set UPSTREAM_BASE_URL (e.g. your LLM Gateway or OpenAI) and MANEE_VAULT_KEY
-uvicorn manee.proxy.app:app --host 0.0.0.0 --port 8080
+uvicorn manee.proxy.app:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### Docker Compose (`manee-proxy` + `redis:7-alpine`)
+### 2. Run Next.js Enterprise Security Console (`frontend/`)
+
+```bash
+cd frontend
+cp .env.example .env.local   # NEXT_PUBLIC_MANEE_API_URL=http://localhost:8000
+npm install
+npm run dev
+```
+
+Open **`http://localhost:3000`** for the SaaS-grade Arabic RTL + English Security Console (Live Firewall Playground with 3-stage visualizer, Security Overview & PDPL Compliance, Live Audit Log, and Quick Integration).
+
+> **Deploying Frontend to Vercel:** Import this repo in Vercel, set **Root Directory** to `frontend`, configure `NEXT_PUBLIC_MANEE_API_URL` to your deployed Manee proxy URL, and add your Vercel domain to `MANEE_CORS_ORIGINS` on the backend.
+
+### 3. Docker Compose (`manee-proxy` + `redis:7-alpine`)
 
 ```bash
 docker compose up --build
 ```
 
-Once running:
-- **Arabic RTL Audit Dashboard & Live Playground:** `http://localhost:8080/dashboard`
-- **OpenAI-Compatible Chat Proxy (JSON & SSE):** `POST http://localhost:8080/v1/chat/completions`
-- **Standalone Scan & Redact API:** `POST http://localhost:8080/v1/guard/scan`
-- **Audit Telemetry:** `GET http://localhost:8080/v1/audit/summary` & `GET http://localhost:8080/v1/audit/events`
-- **Prometheus Metrics:** `GET http://localhost:8080/metrics`
-- **Health Check:** `GET http://localhost:8080/health`
+Once running (port `8000` locally or `8080` in Docker Compose):
+- **Next.js RTL + EN Security Console:** `http://localhost:3000`
+- **Built-in Lightweight RTL Dashboard:** `GET /dashboard`
+- **OpenAI-Compatible Chat Proxy (JSON & SSE):** `POST /v1/chat/completions`
+- **Standalone Scan & Redact API:** `POST /v1/guard/scan`
+- **Audit Telemetry:** `GET /v1/audit/summary` & `GET /v1/audit/events`
+- **Prometheus Metrics:** `GET /metrics`
+- **Health Check:** `GET /health`
 
 Every proxy response includes observability headers: `X-Manee-Action`, `X-Manee-PII-Count`, `X-Manee-Risk-Score`, `X-Manee-Overhead-Ms`, and `X-Manee-Session-Id`.
 
