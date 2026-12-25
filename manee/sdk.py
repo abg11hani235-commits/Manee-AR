@@ -136,9 +136,18 @@ class ManeeVault:
         """Async restoration supporting both InMemoryVaultStore and RedisVaultStore."""
         return await self._vault.adeanonymize(text, session_id=session_id)
 
-    def create_stream_deanonymizer(self, *, session_id: str = "default") -> StreamDeanonymizer:
+    def create_stream_deanonymizer(
+        self,
+        *,
+        session_id: str = "default",
+        json_escape_values: bool = False,
+    ) -> StreamDeanonymizer:
         """Create a streaming-safe chunk-boundary deanonymizer bound to *session_id*."""
-        return StreamDeanonymizer(self._vault, session_id=session_id)
+        return StreamDeanonymizer(
+            self._vault,
+            session_id=session_id,
+            json_escape_values=json_escape_values,
+        )
 
     def stream_deanonymize(
         self,

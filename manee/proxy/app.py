@@ -168,13 +168,106 @@ def _extract_user_texts(messages: list[dict[str, Any]]) -> list[str]:
     return texts
 
 
+async def _anonymize_json_value(
+    guard: ManeeGuard,
+    value: Any,
+    *,
+    session_id: str,
+    entity_counts: Counter[str],
+) -> Any:
+    """Recursively anonymize all string values inside a decoded JSON structure."""
+    if isinstance(value, str):
+        res = await guard.aprotect(value, session_id=session_id)
+        for red in res.redactions:
+            entity_counts[red.entity_type.value] += 1
+        return res.anonymized_text
+    if isinstance(value, list):
+        return [
+            await _anonymize_json_value(
+                guard, item, session_id=session_id, entity_counts=entity_counts
+            )
+            for item in value
+        ]
+    if isinstance(value, dict):
+        return {
+            k: await _anonymize_json_value(
+                guard, v, session_id=session_id, entity_counts=entity_counts
+            )
+            for k, v in value.items()
+        }
+    return value
+
+
+async def _anonymize_json_arguments(
+    guard: ManeeGuard,
+    raw_arguments: str,
+    *,
+    session_id: str,
+    entity_counts: Counter[str],
+) -> str:
+    """Anonymize PII inside JSON-encoded tool arguments while keeping valid JSON."""
+    try:
+        parsed = json.loads(raw_arguments)
+    except json.JSONDecodeError:
+        res = await guard.aprotect(raw_arguments, session_id=session_id)
+        for red in res.redactions:
+            entity_counts[red.entity_type.value] += 1
+        return res.anonymized_text
+
+    sanitized = await _anonymize_json_value(
+        guard, parsed, session_id=session_id, entity_counts=entity_counts
+    )
+    return json.dumps(sanitized, ensure_ascii=False)
+
+
+async def _deanonymize_json_value(
+    guard: ManeeGuard,
+    value: Any,
+    *,
+    session_id: str,
+) -> Any:
+    """Recursively restore placeholder tokens inside a decoded JSON structure."""
+    if isinstance(value, str):
+        return await guard.arestore(value, session_id=session_id)
+    if isinstance(value, list):
+        return [
+            await _deanonymize_json_value(guard, item, session_id=session_id)
+            for item in value
+        ]
+    if isinstance(value, dict):
+        return {
+            k: await _deanonymize_json_value(guard, v, session_id=session_id)
+            for k, v in value.items()
+        }
+    return value
+
+
+async def _deanonymize_json_arguments(
+    guard: ManeeGuard,
+    raw_arguments: str,
+    *,
+    session_id: str,
+) -> str:
+    """Restore placeholders inside JSON tool arguments while preserving valid JSON escaping."""
+    if "<" not in raw_arguments:
+        return raw_arguments
+    try:
+        parsed = json.loads(raw_arguments)
+    except json.JSONDecodeError:
+        return await guard.vault._vault.adeanonymize(
+            raw_arguments, session_id=session_id, json_escape_values=True
+        )
+    restored = await _deanonymize_json_value(guard, parsed, session_id=session_id)
+    return json.dumps(restored, ensure_ascii=False)
+
+
 async def _anonymize_messages(
     guard: ManeeGuard,
     messages: list[dict[str, Any]],
     *,
     session_id: str,
 ) -> tuple[list[dict[str, Any]], Counter[str], list[str]]:
-    """Anonymize all text fields across chat messages without mutating input dicts."""
+    """Anonymize all free-text fields across chat messages (content, name, tool_calls) without mutating inputs."""
     sanitized_messages: list[dict[str, Any]] = []
     entity_counts: Counter[str] = Counter()
     masked_user_snippets: list[str] = []
@@ -183,6 +276,13 @@ async def _anonymize_messages(
         msg_copy = dict(msg)
         content = msg_copy.get("content")
         role = msg_copy.get("role")
+
+        if isinstance(msg_copy.get("name"), str):
+            res_name = await guard.aprotect(msg_copy["name"], session_id=session_id)
+            msg_copy["name"] = res_name.anonymized_text
+            for red in res_name.redactions:
+                entity_counts[red.entity_type.value] += 1
+
         if isinstance(content, str):
             res = await guard.aprotect(content, session_id=session_id)
             msg_copy["content"] = res.anonymized_text
@@ -193,18 +293,71 @@ async def _anonymize_messages(
         elif isinstance(content, list):
             new_blocks: list[Any] = []
             for block in content:
-                if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                if isinstance(block, dict):
                     block_copy = dict(block)
-                    res = await guard.aprotect(block_copy["text"], session_id=session_id)
-                    block_copy["text"] = res.anonymized_text
+                    if block_copy.get("type") == "image_url":
+                        new_blocks.append(block_copy)
+                        continue
+                    for bkey, bval in list(block_copy.items()):
+                        if bkey == "type":
+                            continue
+                        if isinstance(bval, str):
+                            res = await guard.aprotect(bval, session_id=session_id)
+                            block_copy[bkey] = res.anonymized_text
+                            for red in res.redactions:
+                                entity_counts[red.entity_type.value] += 1
+                            if role == "user" and bkey in {"text", "input_text"}:
+                                masked_user_snippets.append(res.anonymized_text)
+                        elif isinstance(bval, (dict, list)):
+                            block_copy[bkey] = await _anonymize_json_value(
+                                guard, bval, session_id=session_id, entity_counts=entity_counts
+                            )
+                    new_blocks.append(block_copy)
+                elif isinstance(block, str):
+                    res = await guard.aprotect(block, session_id=session_id)
                     for red in res.redactions:
                         entity_counts[red.entity_type.value] += 1
+                    new_blocks.append(res.anonymized_text)
                     if role == "user":
                         masked_user_snippets.append(res.anonymized_text)
-                    new_blocks.append(block_copy)
                 else:
                     new_blocks.append(block)
             msg_copy["content"] = new_blocks
+
+        tool_calls = msg_copy.get("tool_calls")
+        if isinstance(tool_calls, list):
+            new_tool_calls: list[Any] = []
+            for tc in tool_calls:
+                if isinstance(tc, dict):
+                    tc_copy = dict(tc)
+                    fn = tc_copy.get("function")
+                    if isinstance(fn, dict):
+                        fn_copy = dict(fn)
+                        if isinstance(fn_copy.get("arguments"), str):
+                            fn_copy["arguments"] = await _anonymize_json_arguments(
+                                guard,
+                                fn_copy["arguments"],
+                                session_id=session_id,
+                                entity_counts=entity_counts,
+                            )
+                        tc_copy["function"] = fn_copy
+                    new_tool_calls.append(tc_copy)
+                else:
+                    new_tool_calls.append(tc)
+            msg_copy["tool_calls"] = new_tool_calls
+
+        function_call = msg_copy.get("function_call")
+        if isinstance(function_call, dict):
+            fc_copy = dict(function_call)
+            if isinstance(fc_copy.get("arguments"), str):
+                fc_copy["arguments"] = await _anonymize_json_arguments(
+                    guard,
+                    fc_copy["arguments"],
+                    session_id=session_id,
+                    entity_counts=entity_counts,
+                )
+            msg_copy["function_call"] = fc_copy
+
         sanitized_messages.append(msg_copy)
 
     return sanitized_messages, entity_counts, masked_user_snippets
@@ -216,7 +369,7 @@ async def _deanonymize_chat_response(
     *,
     session_id: str,
 ) -> dict[str, Any]:
-    """Restore placeholder tokens across choices in a non-streaming OpenAI JSON response."""
+    """Restore placeholder tokens across choices (content and JSON-escaped tool_calls) in non-streaming responses."""
     choices = payload.get("choices")
     if not isinstance(choices, list):
         return payload
@@ -236,9 +389,14 @@ async def _deanonymize_chat_response(
                 if isinstance(tc, dict):
                     fn = tc.get("function")
                     if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
-                        fn["arguments"] = await guard.arestore(
-                            fn["arguments"], session_id=session_id
+                        fn["arguments"] = await _deanonymize_json_arguments(
+                            guard, fn["arguments"], session_id=session_id
                         )
+        function_call = message.get("function_call")
+        if isinstance(function_call, dict) and isinstance(function_call.get("arguments"), str):
+            function_call["arguments"] = await _deanonymize_json_arguments(
+                guard, function_call["arguments"], session_id=session_id
+            )
     return payload
 
 
@@ -650,11 +808,18 @@ def create_app(
             messages,
             session_id=scoped_session_id,
         )
-        pii_total = sum(entity_counts.values())
-        action: AuditAction = "REDACTED" if pii_total > 0 else "ALLOW"
-
         outbound_payload = dict(payload)
         outbound_payload["messages"] = sanitized_messages
+        if isinstance(outbound_payload.get("user"), str):
+            res_user = await resolved_guard.aprotect(
+                outbound_payload["user"], session_id=scoped_session_id
+            )
+            outbound_payload["user"] = res_user.anonymized_text
+            for red in res_user.redactions:
+                entity_counts[red.entity_type.value] += 1
+
+        pii_total = sum(entity_counts.values())
+        action: AuditAction = "REDACTED" if pii_total > 0 else "ALLOW"
         is_stream = bool(outbound_payload.get("stream", False))
 
         # Never forward client's Manee API key upstream; strictly use UPSTREAM_API_KEY
@@ -719,6 +884,7 @@ def create_app(
 
             async def _sse_stream() -> AsyncIterator[bytes]:
                 streamers: dict[int, StreamDeanonymizer] = {}
+                tool_streamers: dict[tuple[int, int], StreamDeanonymizer] = {}
                 last_template: dict[str, Any] = {
                     "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
                     "object": "chat.completion.chunk",
@@ -733,7 +899,7 @@ def create_app(
 
                         data_str = raw_line[5:].strip()
                         if data_str == "[DONE]":
-                            # Flush any trailing buffered characters per choice before [DONE]
+                            # Flush any trailing buffered content and tool_call arguments before [DONE]
                             for idx, streamer in streamers.items():
                                 tail = await streamer.aflush()
                                 if tail:
@@ -749,6 +915,29 @@ def create_app(
                                     }
                                     yield (
                                         f"data: {json.dumps(flush_chunk, ensure_ascii=False)}\n\n"
+                                    ).encode()
+                            for (c_idx, tc_idx), tc_streamer in tool_streamers.items():
+                                tc_tail = await tc_streamer.aflush()
+                                if tc_tail:
+                                    flush_tc_chunk = {
+                                        **last_template,
+                                        "choices": [
+                                            {
+                                                "index": c_idx,
+                                                "delta": {
+                                                    "tool_calls": [
+                                                        {
+                                                            "index": tc_idx,
+                                                            "function": {"arguments": tc_tail},
+                                                        }
+                                                    ]
+                                                },
+                                                "finish_reason": None,
+                                            }
+                                        ],
+                                    }
+                                    yield (
+                                        f"data: {json.dumps(flush_tc_chunk, ensure_ascii=False)}\n\n"
                                     ).encode()
                             yield b"data: [DONE]\n\n"
                             continue
@@ -785,21 +974,82 @@ def create_app(
                                 ),
                             )
 
-                            if isinstance(delta, dict) and isinstance(delta.get("content"), str):
-                                emitted = await streamer.aprocess_chunk(delta["content"])
+                            choice_has_output = False
+                            if isinstance(delta, dict):
+                                if isinstance(delta.get("content"), str):
+                                    emitted = await streamer.aprocess_chunk(delta["content"])
+                                    if finish_reason is not None:
+                                        emitted += await streamer.aflush()
+                                    delta["content"] = emitted
+                                    if emitted or len(delta) > 1:
+                                        choice_has_output = True
+                                elif finish_reason is not None:
+                                    tail = await streamer.aflush()
+                                    if tail:
+                                        delta["content"] = tail
+                                        choice_has_output = True
+
+                                delta_tcs = delta.get("tool_calls")
+                                if isinstance(delta_tcs, list):
+                                    for pos, tc in enumerate(delta_tcs):
+                                        if not isinstance(tc, dict):
+                                            continue
+                                        tc_idx = int(tc.get("index", pos))
+                                        fn = tc.get("function")
+                                        if isinstance(fn, dict) and isinstance(
+                                            fn.get("arguments"), str
+                                        ):
+                                            tc_streamer = tool_streamers.setdefault(
+                                                (idx, tc_idx),
+                                                resolved_guard.vault.create_stream_deanonymizer(
+                                                    session_id=scoped_session_id,
+                                                    json_escape_values=True,
+                                                ),
+                                            )
+                                            emitted_args = await tc_streamer.aprocess_chunk(
+                                                fn["arguments"]
+                                            )
+                                            if finish_reason is not None:
+                                                emitted_args += await tc_streamer.aflush()
+                                            fn["arguments"] = emitted_args
+                                            if emitted_args or tc.get("id") or fn.get("name"):
+                                                choice_has_output = True
+                                        else:
+                                            choice_has_output = True
+
                                 if finish_reason is not None:
-                                    emitted += await streamer.aflush()
-                                delta["content"] = emitted
-                                if emitted or finish_reason is not None or len(delta) > 1:
-                                    should_emit_chunk = True
+                                    flushed_tcs: list[dict[str, Any]] = []
+                                    for (c_i, tc_i), tc_s in list(tool_streamers.items()):
+                                        if c_i != idx:
+                                            continue
+                                        tc_tail = await tc_s.aflush()
+                                        if tc_tail:
+                                            flushed_tcs.append(
+                                                {
+                                                    "index": tc_i,
+                                                    "function": {"arguments": tc_tail},
+                                                }
+                                            )
+                                    if flushed_tcs:
+                                        existing_tcs = delta.get("tool_calls")
+                                        if isinstance(existing_tcs, list):
+                                            existing_tcs.extend(flushed_tcs)
+                                        else:
+                                            delta["tool_calls"] = flushed_tcs
+                                        choice_has_output = True
+
+                                if finish_reason is not None or not (
+                                    "content" in delta or "tool_calls" in delta
+                                ):
+                                    choice_has_output = True
                             else:
                                 if finish_reason is not None:
                                     tail = await streamer.aflush()
                                     if tail:
-                                        if not isinstance(delta, dict):
-                                            choice["delta"] = {"content": tail}
-                                        else:
-                                            delta["content"] = tail
+                                        choice["delta"] = {"content": tail}
+                                choice_has_output = True
+
+                            if choice_has_output:
                                 should_emit_chunk = True
 
                         if should_emit_chunk:

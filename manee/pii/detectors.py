@@ -88,34 +88,38 @@ _MENA_IBAN_RE = re.compile(
     re.IGNORECASE,
 )
 
-# MENA Mobile Phones
+# MENA Mobile Phones (supports spaces, dashes, dots, and parenthesized country codes)
 _PHONE_PATTERNS: tuple[tuple[str, float, re.Pattern[str]], ...] = (
     (
         "EG",
         0.92,
-        re.compile(r"(?<![A-Za-z0-9+])((?:\+|00)20[\s-]?0?1[0125](?:[\s-]?\d){8})(?![A-Za-z0-9])"),
+        re.compile(
+            r"(?<![A-Za-z0-9+])(?<!\d\.)(\(?(?:\+|00)20\)?[\s.\-]?0?1[0125](?:[\s.\-]?\d){8})(?![A-Za-z0-9]|\.\d)"
+        ),
     ),
     (
         "SA",
         0.92,
-        re.compile(r"(?<![A-Za-z0-9+])((?:\+|00)966[\s-]?0?5\d(?:[\s-]?\d){7})(?![A-Za-z0-9])"),
+        re.compile(
+            r"(?<![A-Za-z0-9+])(?<!\d\.)(\(?(?:\+|00)966\)?[\s.\-]?0?5\d(?:[\s.\-]?\d){7})(?![A-Za-z0-9]|\.\d)"
+        ),
     ),
     (
         "AE",
         0.92,
         re.compile(
-            r"(?<![A-Za-z0-9+])((?:\+|00)971[\s-]?0?5[024568](?:[\s-]?\d){7})(?![A-Za-z0-9])"
+            r"(?<![A-Za-z0-9+])(?<!\d\.)(\(?(?:\+|00)971\)?[\s.\-]?0?5[024568](?:[\s.\-]?\d){7})(?![A-Za-z0-9]|\.\d)"
         ),
     ),
     (
         "EG",
         0.88,
-        re.compile(r"(?<![A-Za-z0-9+])(01[0125](?:[\s-]?\d){8})(?![A-Za-z0-9])"),
+        re.compile(r"(?<![A-Za-z0-9+])(?<!\d\.)(01[0125](?:[\s.\-]?\d){8})(?![A-Za-z0-9]|\.\d)"),
     ),
     (
         "SA/AE",
         0.88,
-        re.compile(r"(?<![A-Za-z0-9+])(05\d(?:[\s-]?\d){7})(?![A-Za-z0-9])"),
+        re.compile(r"(?<![A-Za-z0-9+])(?<!\d\.)(05\d(?:[\s.\-]?\d){7})(?![A-Za-z0-9]|\.\d)"),
     ),
 )
 
@@ -178,6 +182,7 @@ _ROLE_NAME_CUES = (
     r"المدعوه",
     r"المستفيد",
     r"المستفيده",
+    r"انا",
 )
 
 _STRONG_CUE_SET: frozenset[str] = frozenset(
@@ -204,6 +209,34 @@ _NAME_CUE_RE = re.compile(
 )
 
 _ARABIC_WORD_RE = re.compile(r"[\u0621-\u064A]+")
+_LATIN_NAME_WORD_RE = re.compile(r"[A-Z][a-z]{1,24}(?:[-'][A-Za-z]{1,24})*")
+_LATIN_NAME_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "not",
+        "important",
+        "unknown",
+        "none",
+        "null",
+        "error",
+        "system",
+        "please",
+        "account",
+        "phone",
+        "email",
+        "hello",
+        "dear",
+        "my",
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "now",
+        "later",
+        "secret",
+        "private",
+    }
+)
 
 # Compound prefix connectors that tightly bind to the following token
 _COMPOUND_PREFIXES: frozenset[str] = frozenset({"ابو", "ابا", "ابي", "ام", "بن", "ابن", "بنت"})
@@ -359,6 +392,78 @@ _ARABIC_NAME_STOPWORDS: frozenset[str] = frozenset(
         "ليس",
         "ليست",
         "غير",
+        "مش",
+        "ميش",
+        "موش",
+        "مو",
+        "مب",
+        "موب",
+        "مهم",
+        "مهمه",
+        "مهما",
+        "ضروري",
+        "لازم",
+        "معروف",
+        "معروفه",
+        "متوفر",
+        "متوفره",
+        "موجود",
+        "موجوده",
+        "مكتوب",
+        "فاضي",
+        "بلاش",
+        "دلوقتي",
+        "الحين",
+        "الان",
+        "حاليا",
+        "لسه",
+        "لسا",
+        "مفيش",
+        "مافي",
+        "مافيش",
+        "لا",
+        "ما",
+        "لم",
+        "لن",
+        "ابدا",
+        "خالص",
+        "اصلا",
+        "يعني",
+        "طيب",
+        "تمام",
+        "عادي",
+        "حاجه",
+        "شي",
+        "شيء",
+        "شخصي",
+        "سري",
+        "خاص",
+        "فاهم",
+        "عارف",
+        "محتاج",
+        "عايز",
+        "عاوز",
+        "رايح",
+        "جاي",
+        "بخير",
+        "كويس",
+        "معلش",
+        "اسف",
+        "متاسف",
+        "بتصل",
+        "بسال",
+        "بعت",
+        "ابعت",
+        "عميل",
+        "عميله",
+        "مواطن",
+        "مواطنه",
+        "مستخدم",
+        "مريض",
+        "طالب",
+        "موظف",
+        "قديم",
+        "جديد",
         "فقط",
         "جدا",
         "ايضا",
@@ -781,7 +886,7 @@ class MENAPIIDetector:
         for country, confidence, pattern in _PHONE_PATTERNS:
             for m in pattern.finditer(norm_doc.normalized):
                 raw_phone = m.group(1)
-                canonical = re.sub(r"[\s-]+", "", raw_phone)
+                canonical = re.sub(r"[\s.\-()]+", "", raw_phone)
                 if canonical.startswith("00"):
                     canonical = "+" + canonical[2:]
                 matches.append(
@@ -829,6 +934,40 @@ class MENAPIIDetector:
                 pos = next_pos
 
             if not tokens:
+                # Fallback: Arabic identity cue followed by capitalized Latin name (e.g. "اسمي Ahmed Hassan")
+                latin_tokens: list[tuple[int, int, str]] = []
+                lpos = cursor
+                while lpos < len(norm_text) and len(latin_tokens) < 4:
+                    lm = _LATIN_NAME_WORD_RE.match(norm_text, lpos)
+                    if lm is None:
+                        break
+                    lw = lm.group(0)
+                    if lw.lower() in _LATIN_NAME_STOPWORDS:
+                        break
+                    latin_tokens.append((lm.start(), lm.end(), lw))
+                    next_lpos = lm.end()
+                    while next_lpos < len(norm_text) and norm_text[next_lpos] in {" ", "\t"}:
+                        next_lpos += 1
+                    if next_lpos == lm.end():
+                        break
+                    lpos = next_lpos
+
+                if latin_tokens and (is_strong_cue or len(latin_tokens) >= 2):
+                    l_start = latin_tokens[0][0]
+                    l_end = latin_tokens[-1][1]
+                    canonical_latin = " ".join(tok[2].lower() for tok in latin_tokens)
+                    matches.append(
+                        self._build_match(
+                            norm_doc,
+                            l_start,
+                            l_end,
+                            entity_type=EntityType.AR_NAME,
+                            normalized_value=canonical_latin,
+                            confidence=0.86 if len(latin_tokens) >= 2 else 0.76,
+                            detector="arabic_bilingual_name",
+                            metadata={"cue": cue_normalized, "script": "latin"},
+                        )
+                    )
                 continue
 
             # Parse up to 4 semantic name units (compound units count as 1 unit)

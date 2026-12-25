@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import math
 import re
 import threading
@@ -596,7 +597,13 @@ class PIIVault:
             return None
         return self._decrypt(encrypted)
 
-    async def adeanonymize(self, text: str, *, session_id: str = "default") -> str:
+    async def adeanonymize(
+        self,
+        text: str,
+        *,
+        session_id: str = "default",
+        json_escape_values: bool = False,
+    ) -> str:
         """Async variant of `deanonymize` restoring placeholders across any `BaseVaultStore`."""
         if "<" not in text:
             return text
@@ -610,7 +617,9 @@ class PIIVault:
         for token in unique_tokens:
             value = await self.aresolve_token(session_id, token)
             if value is not None:
-                resolved[token] = value
+                resolved[token] = (
+                    json.dumps(value, ensure_ascii=False)[1:-1] if json_escape_values else value
+                )
 
         if not resolved:
             return text
@@ -629,10 +638,22 @@ class StreamDeanonymizer:
     and emits non-matching text immediately with zero data loss on `flush()` / `aflush()`.
     """
 
-    def __init__(self, vault: PIIVault, *, session_id: str = "default") -> None:
+    def __init__(
+        self,
+        vault: PIIVault,
+        *,
+        session_id: str = "default",
+        json_escape_values: bool = False,
+    ) -> None:
         self._vault = vault
         self._session_id = session_id
+        self._json_escape_values = json_escape_values
         self._buffer: str = ""
+
+    def _format_resolved(self, value: str) -> str:
+        if self._json_escape_values:
+            return json.dumps(value, ensure_ascii=False)[1:-1]
+        return value
 
     def _consume_buffer_sync(self) -> str:
         out: list[str] = []
@@ -663,7 +684,7 @@ class StreamDeanonymizer:
                 candidate = buf[: gt_idx + 1]
                 if _TOKEN_RE.fullmatch(candidate):
                     resolved = self._vault.resolve_token_sync(self._session_id, candidate)
-                    out.append(resolved if resolved is not None else candidate)
+                    out.append(self._format_resolved(resolved) if resolved is not None else candidate)
                 else:
                     out.append(candidate)
                 buf = buf[gt_idx + 1 :]
@@ -707,7 +728,7 @@ class StreamDeanonymizer:
                 candidate = buf[: gt_idx + 1]
                 if _TOKEN_RE.fullmatch(candidate):
                     resolved = await self._vault.aresolve_token(self._session_id, candidate)
-                    out.append(resolved if resolved is not None else candidate)
+                    out.append(self._format_resolved(resolved) if resolved is not None else candidate)
                 else:
                     out.append(candidate)
                 buf = buf[gt_idx + 1 :]
