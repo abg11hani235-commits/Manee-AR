@@ -83,46 +83,49 @@ export function PlaygroundView({
   return (
     <div className="space-y-6">
       {/* Input & One-Click Presets */}
-      <section className="bg-surface border border-border rounded-xl p-5">
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <label
             htmlFor="firewall-prompt-input"
-            className="text-sm font-semibold text-slate-100"
+            className="text-sm font-semibold text-slate-900"
           >
             {t.inputLabel}
           </label>
-          <span className="inline-flex items-center gap-1.5 text-xs text-cyan-300 bg-cyan-500/10 border border-cyan-500/25 rounded-md px-2.5 py-1 font-mono" dir="ltr">
-            <Lock className="w-3.5 h-3.5" />
+          <span
+            className="inline-flex items-center gap-1.5 text-xs text-cyan-800 bg-cyan-50 border border-cyan-200 rounded-lg px-2.5 py-1 font-mono font-medium"
+            dir="ltr"
+          >
+            <Lock className="w-3.5 h-3.5 text-cyan-600" />
             POST /v1/guard/scan
           </span>
         </div>
 
         {/* 4 One-Click Presets */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
           {PLAYGROUND_PRESETS.map((preset) => {
             const isActive = activePresetId === preset.id;
             const toneBadge =
               preset.tone === "crimson"
-                ? "text-red-300 bg-red-500/15 border-red-500/30"
+                ? "text-rose-700 bg-rose-50 border-rose-200"
                 : preset.tone === "cyan"
-                ? "text-cyan-300 bg-cyan-500/15 border-cyan-500/30"
-                : "text-amber-300 bg-amber-500/15 border-amber-500/30";
+                ? "text-cyan-800 bg-cyan-50 border-cyan-200"
+                : "text-amber-800 bg-amber-50 border-amber-200";
             return (
               <button
                 key={preset.id}
                 type="button"
                 onClick={() => handlePresetClick(preset.id, preset.text)}
-                className={`group text-start p-3 rounded-lg border transition-colors flex items-center justify-between gap-3 ${
+                className={`text-start p-3.5 rounded-xl border transition-all flex items-center justify-between gap-3 ${
                   isActive
-                    ? "bg-surface-hover border-cyan-500/50"
-                    : "bg-surface-inset border-border hover:border-border-strong hover:bg-surface-hover/60"
+                    ? "bg-emerald-50/70 border-emerald-500 ring-1 ring-emerald-500/20 text-slate-900"
+                    : "bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/60 text-slate-800"
                 }`}
               >
-                <span className="text-xs sm:text-sm font-medium text-slate-200 leading-snug">
+                <span className="text-xs sm:text-sm font-medium leading-snug">
                   {preset.label[locale]}
                 </span>
                 <span
-                  className={`shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded border ${toneBadge}`}
+                  className={`shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded-md border ${toneBadge}`}
                 >
                   {preset.tag[locale]}
                 </span>
@@ -140,13 +143,13 @@ export function PlaygroundView({
           }}
           rows={4}
           placeholder={t.inputPlaceholder}
-          className="w-full rounded-lg bg-surface-inset border border-border-strong px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20 focus:outline-none leading-7 resize-y"
+          className="w-full rounded-xl bg-slate-50 border border-slate-300 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none leading-7 resize-y"
         />
 
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-400">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500">
             {result ? (
-              <span className="inline-flex items-center gap-2 font-mono" dir="ltr">
+              <span className="inline-flex items-center gap-2 font-mono text-slate-600" dir="ltr">
                 <span>session: {result.session_id}</span>
               </span>
             ) : (
@@ -157,7 +160,7 @@ export function PlaygroundView({
             type="button"
             disabled={loading || !inputText.trim()}
             onClick={() => void runScan(inputText)}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors shadow-sm"
           >
             <Play className="w-4 h-4 fill-current" />
             {loading ? t.scanning : t.scanAction}
@@ -167,12 +170,12 @@ export function PlaygroundView({
         {error && (
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2.5 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs sm:text-sm text-red-200"
+            className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm text-rose-800"
           >
-            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div>
               <p className="font-semibold">{t.offlineBannerTitle}</p>
-              <p className="text-red-300/80 mt-0.5 font-mono text-xs" dir="ltr">
+              <p className="text-rose-700 mt-0.5 font-mono text-xs" dir="ltr">
                 {error}
               </p>
             </div>
@@ -183,20 +186,20 @@ export function PlaygroundView({
       {/* Interactive 3-Stage Security Pipeline */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Stage 1: Threat & Dialect Analysis */}
-        <section className="bg-surface border border-border rounded-xl p-5 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3.5 mb-4 border-b border-border">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-md bg-slate-800 border border-border-strong font-mono text-xs font-semibold flex items-center justify-center text-cyan-300">
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-3.5 mb-4 border-b border-slate-200">
+            <div className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-lg bg-slate-100 border border-slate-200 font-mono text-xs font-bold flex items-center justify-center text-slate-700">
                 1
               </span>
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="text-sm font-semibold text-slate-900">
                 {t.stage1Title}
               </h2>
             </div>
             {result && (
               <span
                 dir="ltr"
-                className="inline-flex items-center gap-1 font-mono text-xs px-2 py-0.5 rounded bg-slate-800/90 text-emerald-300 border border-border"
+                className="inline-flex items-center gap-1 font-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200"
               >
                 <Clock className="w-3 h-3" />
                 {result.latency_ms.toFixed(2)} ms
@@ -205,25 +208,25 @@ export function PlaygroundView({
           </div>
 
           {!result ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-slate-500 text-xs">
-              <ShieldCheck className="w-8 h-8 mb-2 text-slate-600" />
-              <p>{t.emptyStageHint}</p>
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-xs">
+              <ShieldCheck className="w-8 h-8 mb-2 text-slate-300" />
+              <p className="text-slate-500">{t.emptyStageHint}</p>
             </div>
           ) : (
             <div className="space-y-4 flex-1">
-              <div className="flex items-center justify-between gap-4 bg-surface-inset border border-border rounded-lg p-4">
+              <div className="flex items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
                 <RiskGauge
                   score={result.risk_score}
                   label={t.riskGaugeLabel}
                 />
                 <div className="space-y-2.5 flex-1">
                   <div>
-                    <div className="text-[11px] text-slate-400 mb-1">
+                    <div className="text-[11px] font-medium text-slate-500 mb-1">
                       {t.colAction}
                     </div>
                     {actionMeta && (
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold ${actionMeta.badgeClass}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold ${actionMeta.badgeClass}`}
                       >
                         {result.action === "BLOCK" ? (
                           <ShieldAlert className="w-3.5 h-3.5" />
@@ -235,11 +238,11 @@ export function PlaygroundView({
                     )}
                   </div>
                   <div>
-                    <div className="text-[11px] text-slate-400 mb-1">
+                    <div className="text-[11px] font-medium text-slate-500 mb-1">
                       {t.dialectLabel}
                     </div>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-200 bg-slate-800/80 border border-border px-2.5 py-1 rounded-md">
-                      <Languages className="w-3.5 h-3.5 text-cyan-400" />
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 px-2.5 py-1 rounded-lg">
+                      <Languages className="w-3.5 h-3.5 text-teal-600" />
                       {dialectLabel}
                     </span>
                   </div>
@@ -247,12 +250,12 @@ export function PlaygroundView({
               </div>
 
               <div>
-                <div className="text-xs font-medium text-slate-400 mb-2">
+                <div className="text-xs font-medium text-slate-500 mb-2">
                   {t.categoriesLabel}
                 </div>
                 {result.matched_categories.length === 0 ? (
-                  <div className="flex items-center gap-2 text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3 py-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
                     <span>{t.noThreats}</span>
                   </div>
                 ) : (
@@ -260,9 +263,9 @@ export function PlaygroundView({
                     {result.matched_categories.map((cat) => (
                       <span
                         key={cat}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/15 border border-red-500/35 text-red-200 text-xs font-medium"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"
                       >
-                        <ShieldAlert className="w-3.5 h-3.5 text-red-400" />
+                        <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
                         {CATEGORY_LABELS[cat]?.[locale] ?? cat}
                       </span>
                     ))}
@@ -274,31 +277,31 @@ export function PlaygroundView({
         </section>
 
         {/* Stage 2: Encrypted Vault Output */}
-        <section className="bg-surface border border-border rounded-xl p-5 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3.5 mb-4 border-b border-border">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-md bg-slate-800 border border-border-strong font-mono text-xs font-semibold flex items-center justify-center text-amber-300">
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-3.5 mb-4 border-b border-slate-200">
+            <div className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-lg bg-amber-50 border border-amber-200 font-mono text-xs font-bold flex items-center justify-center text-amber-800">
                 2
               </span>
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="text-sm font-semibold text-slate-900">
                 {t.stage2Title}
               </h2>
             </div>
             {result && (
-              <span className="font-mono text-xs px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
                 {result.pii_count} PII
               </span>
             )}
           </div>
 
           {!result ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-slate-500 text-xs">
-              <KeyRound className="w-8 h-8 mb-2 text-slate-600" />
-              <p>{t.emptyStageHint}</p>
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-xs">
+              <KeyRound className="w-8 h-8 mb-2 text-slate-300" />
+              <p className="text-slate-500">{t.emptyStageHint}</p>
             </div>
           ) : (
             <div className="space-y-4 flex-1 flex flex-col">
-              <div className="rounded-lg bg-surface-inset border border-dashed border-border-strong p-3.5 text-sm text-slate-100 min-h-[104px]">
+              <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-3.5 text-sm text-slate-800 min-h-[104px]">
                 <TokenText
                   text={result.masked_text}
                   selectedToken={selectedToken}
@@ -309,11 +312,11 @@ export function PlaygroundView({
               </div>
 
               <div className="flex-1">
-                <div className="text-xs font-medium text-slate-400 mb-2">
+                <div className="text-xs font-medium text-slate-500 mb-2">
                   {t.entitiesLabel}
                 </div>
                 {result.entities.length === 0 ? (
-                  <p className="text-xs text-slate-400 bg-surface-inset border border-border rounded-lg px-3 py-2.5">
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5">
                     {t.noEntities}
                   </p>
                 ) : (
@@ -330,33 +333,33 @@ export function PlaygroundView({
                                 prev === entity.token ? null : entity.token
                               )
                             }
-                            className={`w-full text-start flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 transition-colors ${
+                            className={`w-full text-start flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-colors ${
                               isHighlighted
-                                ? "bg-cyan-500/15 border-cyan-400/60"
-                                : "bg-surface-inset border-border hover:border-border-strong"
+                                ? "bg-cyan-50 border-cyan-400"
+                                : "bg-slate-50 border-slate-200 hover:border-slate-300 hover:bg-slate-100/70"
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span
                                 dir="ltr"
-                                className="font-mono text-xs text-cyan-300 font-semibold"
+                                className="font-mono text-xs text-cyan-800 font-semibold"
                               >
                                 {entity.token}
                               </span>
-                              <span className="text-xs text-slate-200 truncate">
+                              <span className="text-xs font-medium text-slate-700 truncate">
                                 {meta?.[locale] ?? entity.entity_type}
                               </span>
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span
                                 dir="ltr"
-                                className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300 border border-border"
+                                className="font-mono text-[11px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200"
                               >
                                 {meta?.validator ?? entity.detector}
                               </span>
                               <span
                                 dir="ltr"
-                                className="font-mono text-[11px] text-slate-400"
+                                className="font-mono text-[11px] text-slate-500"
                               >
                                 {Math.round(entity.confidence * 100)}%
                               </span>
@@ -373,42 +376,42 @@ export function PlaygroundView({
         </section>
 
         {/* Stage 3: Streaming Re-hydration Preview */}
-        <section className="bg-surface border border-border rounded-xl p-5 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3.5 mb-4 border-b border-border">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-md bg-slate-800 border border-border-strong font-mono text-xs font-semibold flex items-center justify-center text-emerald-300">
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-3.5 mb-4 border-b border-slate-200">
+            <div className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-lg bg-emerald-50 border border-emerald-200 font-mono text-xs font-bold flex items-center justify-center text-emerald-700">
                 3
               </span>
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="text-sm font-semibold text-slate-900">
                 {t.stage3Title}
               </h2>
             </div>
-            <Sparkles className="w-4 h-4 text-emerald-400" />
+            <Sparkles className="w-4 h-4 text-emerald-600" />
           </div>
 
           {!result ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-slate-500 text-xs">
-              <Cpu className="w-8 h-8 mb-2 text-slate-600" />
-              <p>{t.emptyStageHint}</p>
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-xs">
+              <Cpu className="w-8 h-8 mb-2 text-slate-300" />
+              <p className="text-slate-500">{t.emptyStageHint}</p>
             </div>
           ) : !result.allowed ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center rounded-lg bg-red-500/10 border border-red-500/30 p-5">
-              <ShieldAlert className="w-9 h-9 text-red-400 mb-2.5" />
-              <p className="text-sm font-semibold text-red-200 mb-1">
+            <div className="flex-1 flex flex-col items-center justify-center text-center rounded-xl bg-rose-50 border border-rose-200 p-5">
+              <ShieldAlert className="w-9 h-9 text-rose-600 mb-2.5" />
+              <p className="text-sm font-semibold text-rose-800 mb-1">
                 {ACTION_META.BLOCK[locale]} (HTTP 400)
               </p>
-              <p className="text-xs text-red-200/80 leading-relaxed">
+              <p className="text-xs text-rose-700 leading-relaxed">
                 {t.blockedStage3}
               </p>
             </div>
           ) : (
             <div className="space-y-4 flex-1 flex flex-col justify-between">
               <div>
-                <div className="text-xs font-medium text-slate-400 mb-1.5 flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-cyan-400" />
+                <div className="text-xs font-medium text-slate-600 mb-1.5 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-cyan-600" />
                   {t.cloudLlmLabel}
                 </div>
-                <div className="rounded-lg bg-surface-inset border border-border p-3 text-xs sm:text-sm text-slate-300 leading-relaxed">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs sm:text-sm text-slate-700 leading-relaxed">
                   <TokenText
                     text={result.simulated_llm_masked_reply ?? result.masked_text}
                     selectedToken={selectedToken}
@@ -418,11 +421,11 @@ export function PlaygroundView({
               </div>
 
               <div>
-                <div className="text-xs font-medium text-emerald-300 mb-1.5 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <div className="text-xs font-semibold text-emerald-700 mb-1.5 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                   {t.userRestoredLabel}
                 </div>
-                <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs sm:text-sm text-emerald-100 leading-relaxed whitespace-pre-wrap break-words">
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs sm:text-sm text-emerald-950 leading-relaxed whitespace-pre-wrap break-words">
                   {result.rehydrated_preview ?? result.masked_text}
                 </div>
               </div>

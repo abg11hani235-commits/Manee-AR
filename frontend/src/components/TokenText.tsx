@@ -30,10 +30,10 @@ export function TokenText({
               type="button"
               dir="ltr"
               onClick={() => onSelectToken?.(part)}
-              className={`inline-flex items-center mx-1 px-2 py-0.5 rounded font-mono text-xs font-medium border transition-colors align-baseline ${
+              className={`inline-flex items-center mx-1 px-2 py-0.5 rounded-md font-mono text-xs font-semibold border transition-colors align-baseline ${
                 isSelected
-                  ? "bg-cyan-500/30 text-cyan-100 border-cyan-400"
-                  : "bg-cyan-500/15 text-cyan-300 border-cyan-500/35 hover:bg-cyan-500/25"
+                  ? "bg-cyan-100 text-cyan-950 border-cyan-500 ring-1 ring-cyan-500/20"
+                  : "bg-cyan-50 text-cyan-800 border-cyan-200 hover:bg-cyan-100"
               }`}
             >
               {part}

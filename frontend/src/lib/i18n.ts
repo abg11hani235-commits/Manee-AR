@@ -127,17 +127,17 @@ export const ACTION_META: Record<
   ALLOW: {
     ar: "مسموح",
     en: "ALLOW",
-    badgeClass: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+    badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
   },
   REDACTED: {
     ar: "مُقنَّع ومشفّر",
     en: "REDACTED",
-    badgeClass: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+    badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
   },
   BLOCK: {
     ar: "محظور",
     en: "BLOCK",
-    badgeClass: "bg-red-500/15 text-red-300 border-red-500/35",
+    badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
   },
 };
 

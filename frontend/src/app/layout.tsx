@@ -31,9 +31,9 @@ export default function RootLayout({
     <html
       lang="ar"
       dir="rtl"
-      className={`${ibmArabic.variable} ${jetbrainsMono.variable} dark`}
+      className={`${ibmArabic.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="font-sans console-bg text-slate-100 min-h-screen antialiased selection:bg-cyan-500/30 selection:text-cyan-100">
+      <body className="font-sans bg-slate-50 text-slate-900 min-h-screen antialiased selection:bg-emerald-500/20 selection:text-emerald-950">
         {children}
       </body>
     </html>

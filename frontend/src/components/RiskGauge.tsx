@@ -15,13 +15,7 @@ export function RiskGauge({ score, label }: RiskGaugeProps) {
   const strokeOffset = halfCircumference * (1 - clamped);
 
   const strokeColor =
-    pct >= 60 ? "#EF4444" : pct >= 30 ? "#F59E0B" : "#10B981";
-  const textColor =
-    pct >= 60
-      ? "text-red-400"
-      : pct >= 30
-      ? "text-amber-400"
-      : "text-emerald-400";
+    pct >= 60 ? "#E11D48" : pct >= 30 ? "#D97706" : "#059669";
 
   return (
     <div
@@ -40,7 +34,7 @@ export function RiskGauge({ score, label }: RiskGaugeProps) {
         <path
           d="M 13 56 A 42 42 0 0 1 97 56"
           fill="none"
-          stroke="#1E293B"
+          stroke="#E2E8F0"
           strokeWidth="8"
           strokeLinecap="round"
         />
@@ -56,10 +50,12 @@ export function RiskGauge({ score, label }: RiskGaugeProps) {
         />
       </svg>
       <div className="-mt-6 text-center">
-        <div className={`font-mono text-xl font-bold tabular-nums ${textColor}`}>
+        <div className="font-mono text-xl font-bold tabular-nums text-slate-900">
           {pct}%
         </div>
-        <div className="text-[11px] text-slate-400 mt-0.5">{label}</div>
+        <div className="text-[11px] font-medium text-slate-500 mt-0.5">
+          {label}
+        </div>
       </div>
     </div>
   );
