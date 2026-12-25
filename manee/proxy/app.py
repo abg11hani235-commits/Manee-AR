@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -12,7 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, Header, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +31,7 @@ from manee.proxy.audit import (
     InMemoryAuditStore,
     SQLiteAuditStore,
     build_masked_preview,
+    redact_session_id,
 )
 from manee.proxy.metrics import ManeeMetrics
 from manee.sdk import ManeeGuard
@@ -39,6 +42,33 @@ def _parse_cors_origins() -> list[str]:
     if not raw:
         return ["http://localhost:3000", "http://127.0.0.1:3000"]
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def _parse_api_keys() -> list[str]:
+    raw = os.getenv("MANEE_API_KEYS", "").strip()
+    if not raw:
+        return []
+    return [k.strip() for k in raw.split(",") if k.strip()]
+
+
+def _derive_client_id(api_key: str) -> str:
+    """Derive a deterministic tenant/client namespace identifier from an API key."""
+    return hashlib.sha256(f"manee:client:{api_key}".encode()).hexdigest()[:16]
+
+
+def _extract_bearer_token(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        token = parts[1].strip()
+        return token or None
+    return None
+
+
+def _vault_session_key(client_id: str, session_id: str) -> str:
+    """Bind a vault session strictly to the authenticated client namespace."""
+    return f"{client_id}:{session_id}"
 
 
 class ProxySettings(BaseModel):
@@ -52,6 +82,7 @@ class ProxySettings(BaseModel):
     upstream_api_key: str = Field(
         default_factory=lambda: os.getenv("UPSTREAM_API_KEY", "").strip()
     )
+    api_keys: list[str] = Field(default_factory=_parse_api_keys)
     upstream_timeout_seconds: float = Field(
         default_factory=lambda: float(os.getenv("MANEE_UPSTREAM_TIMEOUT", "60.0"))
     )
@@ -307,8 +338,59 @@ def create_app(
     app.state.audit_store = resolved_audit
     app.state.metrics = resolved_metrics
 
+    async def require_client_id(
+        x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+        authorization: str | None = Header(default=None, alias="Authorization"),
+    ) -> str:
+        """Fail-closed constant-time API key authentication returning a tenant client_id."""
+        configured_keys = [k for k in cfg.api_keys if k]
+        if not configured_keys:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": {
+                        "message": "Manee API authentication is not configured (MANEE_API_KEYS is empty).",
+                        "type": "configuration_error",
+                        "code": "auth_not_configured",
+                    }
+                },
+            )
+
+        candidate = (x_api_key.strip() if x_api_key else None) or _extract_bearer_token(authorization)
+        if not candidate:
+            raise HTTPException(
+                status_code=401,
+                detail={
+                    "error": {
+                        "message": "Missing Manee API key. Provide X-API-Key or Authorization: Bearer <key>.",
+                        "type": "authentication_error",
+                        "code": "missing_api_key",
+                    }
+                },
+            )
+
+        matched_key: str | None = None
+        for valid_key in configured_keys:
+            if hmac.compare_digest(candidate, valid_key):
+                matched_key = valid_key
+
+        if matched_key is None:
+            raise HTTPException(
+                status_code=401,
+                detail={
+                    "error": {
+                        "message": "Invalid Manee API key.",
+                        "type": "authentication_error",
+                        "code": "invalid_api_key",
+                    }
+                },
+            )
+
+        return _derive_client_id(matched_key)
+
     def _record_audit(
         *,
+        client_id: str,
         session_id: str,
         endpoint: str,
         action: AuditAction,
@@ -319,7 +401,8 @@ def create_app(
     ) -> None:
         pii_total = sum(pii_entity_counts.values())
         event = AuditEvent(
-            session_id=session_id,
+            client_id=client_id,
+            session_id=redact_session_id(client_id, session_id),
             endpoint=endpoint,
             action=action,
             risk_score=verdict.risk_score,
@@ -349,10 +432,13 @@ def create_app(
             "vault_store": type(resolved_guard.vault.store).__name__,
             "audit_store": type(resolved_audit).__name__,
             "upstream_configured": bool(cfg.upstream_base_url),
+            "auth_configured": bool(cfg.api_keys),
         }
 
     @app.get("/metrics")
-    async def prometheus_metrics() -> Response:
+    async def prometheus_metrics(
+        _client_id: str = Depends(require_client_id),
+    ) -> Response:
         payload, content_type = resolved_metrics.render()
         return Response(content=payload, media_type=content_type)
 
@@ -364,24 +450,29 @@ def create_app(
     async def list_audit_events(
         action: str | None = Query(default=None, description="Filter by BLOCK, REDACTED, or ALLOW."),
         limit: int = Query(default=50, ge=1, le=500),
+        client_id: str = Depends(require_client_id),
     ) -> dict[str, Any]:
-        events = resolved_audit.list_events(action=action, limit=limit)
+        events = resolved_audit.list_events(client_id=client_id, action=action, limit=limit)
         return {
             "count": len(events),
             "events": [ev.model_dump() for ev in events],
         }
 
     @app.get("/v1/audit/summary", response_model=AuditSummary)
-    async def audit_summary() -> AuditSummary:
-        return resolved_audit.summary()
+    async def audit_summary(
+        client_id: str = Depends(require_client_id),
+    ) -> AuditSummary:
+        return resolved_audit.summary(client_id=client_id)
 
     @app.post("/v1/guard/scan", response_model=GuardScanResponse)
     async def guard_scan(
         body: GuardScanRequest,
         response: Response,
+        client_id: str = Depends(require_client_id),
     ) -> GuardScanResponse:
         session_id = body.session_id or f"scan-{uuid.uuid4().hex[:10]}"
-        eval_result = await resolved_guard.aevaluate(body.text, session_id=session_id)
+        scoped_session_id = _vault_session_key(client_id, session_id)
+        eval_result = await resolved_guard.aevaluate(body.text, session_id=scoped_session_id)
         verdict = eval_result.verdict
         anon = eval_result.anonymization
 
@@ -389,6 +480,7 @@ def create_app(
         action = _to_audit_action(verdict, anon.entity_count)
 
         _record_audit(
+            client_id=client_id,
             session_id=session_id,
             endpoint="/v1/guard/scan",
             action=action,
@@ -427,7 +519,7 @@ def create_app(
                     piece
                     async for piece in resolved_guard.astream_restore(
                         _tiny_chunks(simulated_llm_masked_reply),
-                        session_id=session_id,
+                        session_id=scoped_session_id,
                     )
                 ]
                 rehydrated_preview = "".join(restored_parts)
@@ -467,7 +559,7 @@ def create_app(
     async def chat_completions(
         request: Request,
         x_manee_session_id: str | None = Header(default=None, alias="X-Manee-Session-Id"),
-        authorization: str | None = Header(default=None, alias="Authorization"),
+        client_id: str = Depends(require_client_id),
     ) -> Response:
         t0 = time.perf_counter()
         try:
@@ -499,6 +591,7 @@ def create_app(
             )
 
         session_id = x_manee_session_id or f"chat-{uuid.uuid4().hex[:12]}"
+        scoped_session_id = _vault_session_key(client_id, session_id)
         messages: list[dict[str, Any]] = payload["messages"]
 
         # 1. Scan user messages with Dialect & Arabizi Prompt Injection Detector
@@ -508,11 +601,12 @@ def create_app(
 
         if not verdict.allowed:
             # Always mask PII before persisting masked_preview in audit log (zero plaintext PII)
-            scrubbed = await resolved_guard.aprotect(combined_user_text, session_id=session_id)
+            scrubbed = await resolved_guard.aprotect(combined_user_text, session_id=scoped_session_id)
             entity_counts = Counter(r.entity_type.value for r in scrubbed.redactions)
             overhead_ms = (time.perf_counter() - t0) * 1000.0
 
             _record_audit(
+                client_id=client_id,
                 session_id=session_id,
                 endpoint="/v1/chat/completions",
                 action="BLOCK",
@@ -554,7 +648,7 @@ def create_app(
         sanitized_messages, entity_counts, masked_user_snippets = await _anonymize_messages(
             resolved_guard,
             messages,
-            session_id=session_id,
+            session_id=scoped_session_id,
         )
         pii_total = sum(entity_counts.values())
         action: AuditAction = "REDACTED" if pii_total > 0 else "ALLOW"
@@ -563,10 +657,9 @@ def create_app(
         outbound_payload["messages"] = sanitized_messages
         is_stream = bool(outbound_payload.get("stream", False))
 
+        # Never forward client's Manee API key upstream; strictly use UPSTREAM_API_KEY
         upstream_headers: dict[str, str] = {"Content-Type": "application/json"}
-        if authorization:
-            upstream_headers["Authorization"] = authorization
-        elif cfg.upstream_api_key:
+        if cfg.upstream_api_key:
             upstream_headers["Authorization"] = f"Bearer {cfg.upstream_api_key}"
 
         upstream_url = _upstream_completions_url(cfg.upstream_base_url)
@@ -607,6 +700,7 @@ def create_app(
                 )
 
             _record_audit(
+                client_id=client_id,
                 session_id=session_id,
                 endpoint="/v1/chat/completions",
                 action=action,
@@ -687,7 +781,7 @@ def create_app(
                             streamer = streamers.setdefault(
                                 idx,
                                 resolved_guard.vault.create_stream_deanonymizer(
-                                    session_id=session_id
+                                    session_id=scoped_session_id
                                 ),
                             )
 
@@ -754,12 +848,13 @@ def create_app(
             resp_json = await _deanonymize_chat_response(
                 resolved_guard,
                 resp_json,
-                session_id=session_id,
+                session_id=scoped_session_id,
             )
         post_overhead_ms = (time.perf_counter() - t_post) * 1000.0
         total_overhead_ms = pre_overhead_ms + post_overhead_ms
 
         _record_audit(
+            client_id=client_id,
             session_id=session_id,
             endpoint="/v1/chat/completions",
             action=action,

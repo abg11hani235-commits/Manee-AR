@@ -17,7 +17,7 @@ import {
 
 import { RiskGauge } from "@/components/RiskGauge";
 import { TokenText } from "@/components/TokenText";
-import { scanGuard } from "@/lib/api";
+import { ManeeApiError, scanGuard } from "@/lib/api";
 import {
   ACTION_META,
   CATEGORY_LABELS,
@@ -31,11 +31,13 @@ import type { GuardScanResponse, Locale } from "@/types/manee";
 interface PlaygroundViewProps {
   locale: Locale;
   onScanCompleted: () => void;
+  onAuthRequired?: (status: number) => void;
 }
 
 export function PlaygroundView({
   locale,
   onScanCompleted,
+  onAuthRequired,
 }: PlaygroundViewProps) {
   const t = COPY[locale];
   const [inputText, setInputText] = useState<string>(PLAYGROUND_PRESETS[0].text);
@@ -58,6 +60,9 @@ export function PlaygroundView({
       setResult(data);
       onScanCompleted();
     } catch (err) {
+      if (err instanceof ManeeApiError && (err.status === 401 || err.status === 503)) {
+        onAuthRequired?.(err.status);
+      }
       setError(err instanceof Error ? err.message : "Scan failed");
     } finally {
       setLoading(false);

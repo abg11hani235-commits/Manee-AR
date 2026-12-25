@@ -57,7 +57,7 @@ restored = vault.deanonymize(masked.anonymized_text, session_id="s1")`,
 
 client = OpenAI(
     base_url="${MANEE_API_URL}/v1",
-    api_key="your-upstream-api-key",
+    api_key="<YOUR_MANEE_API_KEY>",  # Authenticates to Manee (never forwarded upstream)
 )
 
 resp = client.chat.completions.create(
@@ -81,6 +81,7 @@ print(resp.choices[0].message.content)`,
       filename: "scan.sh",
       code: `curl -i -X POST "${MANEE_API_URL}/v1/guard/scan" \\
   -H "Content-Type: application/json" \\
+  -H "X-API-Key: <YOUR_MANEE_API_KEY>" \\
   -d '{
     "text": "اسمي أحمد عبد الرحمن، رقمي القومي ٢٩٩٠١٠١٠١١٢٣٤٥ والآيبان EG380019000500000000263180002",
     "include_rehydration_preview": true

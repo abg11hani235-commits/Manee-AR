@@ -1,7 +1,8 @@
-"""Zero-plaintext-PII audit log storage (in-memory & SQLite) for Manee."""
+"""Zero-plaintext-PII audit log storage (in-memory & SQLite) with per-client isolation."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -17,6 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field
 AuditAction = Literal["ALLOW", "BLOCK", "REDACTED"]
 
 
+def redact_session_id(client_id: str, session_id: str) -> str:
+    """Return a non-reversible per-client hashed session identifier for audit logs."""
+    digest = hashlib.sha256(f"manee:audit-session:{client_id}:{session_id}".encode()).hexdigest()[:12]
+    return f"sess_{digest}"
+
+
 class AuditEvent(BaseModel):
     """Single PDPL/GDPR-safe audit record (strictly zero plaintext PII)."""
 
@@ -24,7 +31,13 @@ class AuditEvent(BaseModel):
 
     event_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
-    session_id: str
+    client_id: str = Field(
+        default="",
+        description="Deterministic hashed tenant/client identifier derived from API key.",
+    )
+    session_id: str = Field(
+        description="Redacted/hashed session reference (never exposes raw vault session_id).",
+    )
     endpoint: str
     action: AuditAction
     risk_score: float = Field(ge=0.0, le=1.0)
@@ -73,14 +86,15 @@ class BaseAuditStore(ABC):
     def list_events(
         self,
         *,
+        client_id: str | None = None,
         action: str | None = None,
         limit: int = 50,
     ) -> list[AuditEvent]:
-        """Return most-recent audit events, optionally filtered by action."""
+        """Return most-recent audit events, optionally scoped by client_id and action."""
 
     @abstractmethod
-    def summary(self) -> AuditSummary:
-        """Return aggregated KPI counters across recorded events."""
+    def summary(self, *, client_id: str | None = None) -> AuditSummary:
+        """Return aggregated KPI counters across recorded events (optionally scoped by client)."""
 
 
 class InMemoryAuditStore(BaseAuditStore):
@@ -97,19 +111,25 @@ class InMemoryAuditStore(BaseAuditStore):
     def list_events(
         self,
         *,
+        client_id: str | None = None,
         action: str | None = None,
         limit: int = 50,
     ) -> list[AuditEvent]:
         normalized_action = action.upper() if action else None
         capped = max(1, min(limit, 500))
         with self._lock:
-            if normalized_action in {None, "", "ALL"}:
-                return list(self._events)[:capped]
-            return [e for e in self._events if e.action == normalized_action][:capped]
+            items = list(self._events)
+        if client_id is not None:
+            items = [e for e in items if e.client_id == client_id]
+        if normalized_action not in {None, "", "ALL"}:
+            items = [e for e in items if e.action == normalized_action]
+        return items[:capped]
 
-    def summary(self) -> AuditSummary:
+    def summary(self, *, client_id: str | None = None) -> AuditSummary:
         with self._lock:
             events = list(self._events)
+        if client_id is not None:
+            events = [e for e in events if e.client_id == client_id]
         return _summarize_events(events)
 
 
@@ -132,6 +152,7 @@ class SQLiteAuditStore(BaseAuditStore):
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_id TEXT NOT NULL,
                     timestamp TEXT NOT NULL,
+                    client_id TEXT NOT NULL DEFAULT '',
                     session_id TEXT NOT NULL,
                     endpoint TEXT NOT NULL,
                     action TEXT NOT NULL,
@@ -145,8 +166,20 @@ class SQLiteAuditStore(BaseAuditStore):
                 )
                 """
             )
+            # Non-breaking migration for existing SQLite files created before client_id existed
+            columns = {
+                row[1]
+                for row in self._conn.execute("PRAGMA table_info(audit_events)").fetchall()
+            }
+            if "client_id" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE audit_events ADD COLUMN client_id TEXT NOT NULL DEFAULT ''"
+                )
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(action)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_client ON audit_events(client_id)"
             )
 
     def record(self, event: AuditEvent) -> None:
@@ -154,14 +187,15 @@ class SQLiteAuditStore(BaseAuditStore):
             self._conn.execute(
                 """
                 INSERT INTO audit_events (
-                    event_id, timestamp, session_id, endpoint, action, risk_score,
+                    event_id, timestamp, client_id, session_id, endpoint, action, risk_score,
                     matched_categories, dialect_hint, pii_count, pii_entity_counts,
                     masked_preview, latency_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.event_id,
                     event.timestamp,
+                    event.client_id,
                     event.session_id,
                     event.endpoint,
                     event.action,
@@ -180,67 +214,82 @@ class SQLiteAuditStore(BaseAuditStore):
         return AuditEvent(
             event_id=str(row[0]),
             timestamp=str(row[1]),
-            session_id=str(row[2]),
-            endpoint=str(row[3]),
-            action=str(row[4]),  # type: ignore[arg-type]
-            risk_score=float(row[5]),
-            matched_categories=json.loads(str(row[6])),
-            dialect_hint=str(row[7]),
-            pii_count=int(row[8]),
-            pii_entity_counts=json.loads(str(row[9])),
-            masked_preview=str(row[10]),
-            latency_ms=float(row[11]),
+            client_id=str(row[2]),
+            session_id=str(row[3]),
+            endpoint=str(row[4]),
+            action=str(row[5]),  # type: ignore[arg-type]
+            risk_score=float(row[6]),
+            matched_categories=json.loads(str(row[7])),
+            dialect_hint=str(row[8]),
+            pii_count=int(row[9]),
+            pii_entity_counts=json.loads(str(row[10])),
+            masked_preview=str(row[11]),
+            latency_ms=float(row[12]),
         )
 
     def list_events(
         self,
         *,
+        client_id: str | None = None,
         action: str | None = None,
         limit: int = 50,
     ) -> list[AuditEvent]:
         normalized_action = action.upper() if action else None
         capped = max(1, min(limit, 500))
+        clauses: list[str] = []
+        params: list[object] = []
+
+        if client_id is not None:
+            clauses.append("client_id = ?")
+            params.append(client_id)
+        if normalized_action not in {None, "", "ALL"}:
+            clauses.append("action = ?")
+            params.append(normalized_action)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(capped)
         with self._lock:
-            if normalized_action in {None, "", "ALL"}:
+            cursor = self._conn.execute(
+                f"""
+                SELECT event_id, timestamp, client_id, session_id, endpoint, action, risk_score,
+                       matched_categories, dialect_hint, pii_count, pii_entity_counts,
+                       masked_preview, latency_ms
+                FROM audit_events
+                {where_sql}
+                ORDER BY seq DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            )
+            rows = cursor.fetchall()
+        return [self._row_to_event(row) for row in rows]
+
+    def summary(self, *, client_id: str | None = None) -> AuditSummary:
+        with self._lock:
+            if client_id is not None:
                 cursor = self._conn.execute(
                     """
-                    SELECT event_id, timestamp, session_id, endpoint, action, risk_score,
+                    SELECT event_id, timestamp, client_id, session_id, endpoint, action, risk_score,
                            matched_categories, dialect_hint, pii_count, pii_entity_counts,
                            masked_preview, latency_ms
                     FROM audit_events
+                    WHERE client_id = ?
                     ORDER BY seq DESC
-                    LIMIT ?
+                    LIMIT 5000
                     """,
-                    (capped,),
+                    (client_id,),
                 )
             else:
                 cursor = self._conn.execute(
                     """
-                    SELECT event_id, timestamp, session_id, endpoint, action, risk_score,
+                    SELECT event_id, timestamp, client_id, session_id, endpoint, action, risk_score,
                            matched_categories, dialect_hint, pii_count, pii_entity_counts,
                            masked_preview, latency_ms
                     FROM audit_events
-                    WHERE action = ?
                     ORDER BY seq DESC
-                    LIMIT ?
-                    """,
-                    (normalized_action, capped),
+                    LIMIT 5000
+                    """
                 )
-            rows = cursor.fetchall()
-        return [self._row_to_event(row) for row in rows]
-
-    def summary(self) -> AuditSummary:
-        with self._lock:
-            cursor = self._conn.execute(
-                """
-                SELECT event_id, timestamp, session_id, endpoint, action, risk_score,
-                       matched_categories, dialect_hint, pii_count, pii_entity_counts,
-                       masked_preview, latency_ms
-                FROM audit_events
-                ORDER BY seq DESC
-                LIMIT 5000
-                """
-            )
             rows = cursor.fetchall()
         events = [self._row_to_event(row) for row in rows]
         return _summarize_events(events)

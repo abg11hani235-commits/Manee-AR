@@ -512,11 +512,16 @@
           <span class="status-dot"></span>
           <span id="health-text">الخدمة تعمل</span>
         </span>
+        <input id="api-key-input" type="password" placeholder="X-API-Key" dir="ltr" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--bg-input);color:var(--text-primary);font-family:ui-monospace,monospace;font-size:0.8rem;width:180px;" />
+        <button class="btn" id="save-key-btn" type="button">تفعيل المفتاح</button>
         <button class="btn" id="refresh-btn" type="button">تحديث البيانات</button>
-        <a class="btn" href="/metrics" target="_blank" rel="noopener">Prometheus</a>
         <a class="btn" href="/docs" target="_blank" rel="noopener">API Docs</a>
       </div>
     </header>
+
+    <div id="auth-banner" style="display:none;margin-bottom:18px;padding:12px 16px;border-radius:10px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#fde68a;font-size:0.85rem;">
+      مطلوب مفتاح API صالح (X-API-Key من MANEE_API_KEYS) لعرض سجلات التدقيق وتشغيل الفحص.
+    </div>
 
     <!-- KPI Cards -->
     <section class="kpi-grid" aria-label="مؤشرات الأداء الأمنية">
@@ -666,6 +671,27 @@
     };
 
     let currentFilter = "ALL";
+    const STORAGE_KEY = "manee_dashboard_api_key";
+
+    function getApiKey() {
+      return (sessionStorage.getItem(STORAGE_KEY) || "").trim();
+    }
+
+    function authHeaders(extra = {}) {
+      const key = getApiKey();
+      return key ? { ...extra, "X-API-Key": key } : { ...extra };
+    }
+
+    function showAuthBanner(msg) {
+      const el = document.getElementById("auth-banner");
+      if (!el) return;
+      if (msg) {
+        el.textContent = msg;
+        el.style.display = "block";
+      } else {
+        el.style.display = "none";
+      }
+    }
 
     function escapeHtml(str) {
       return String(str)
@@ -703,8 +729,17 @@
     }
 
     async function loadSummary() {
-      const res = await fetch("/v1/audit/summary");
+      const res = await fetch("/v1/audit/summary", { headers: authHeaders() });
+      if (res.status === 401) {
+        showAuthBanner("مطلوب مفتاح API صالح (X-API-Key من MANEE_API_KEYS) لعرض لوحة التدقيق.");
+        return;
+      }
+      if (res.status === 503) {
+        showAuthBanner("الخادم مغلق تلقائياً (503): المتغير MANEE_API_KEYS غير مضبوط.");
+        return;
+      }
       if (!res.ok) return;
+      showAuthBanner("");
       const s = await res.json();
       document.getElementById("kpi-total").textContent = s.total_requests;
       document.getElementById("kpi-blocked").textContent = s.blocked_count;
@@ -727,7 +762,7 @@
 
     async function loadEvents() {
       const query = currentFilter === "ALL" ? "?limit=40" : `?action=${encodeURIComponent(currentFilter)}&limit=40`;
-      const res = await fetch(`/v1/audit/events${query}`);
+      const res = await fetch(`/v1/audit/events${query}`, { headers: authHeaders() });
       if (!res.ok) return;
       const data = await res.json();
       const tbody = document.getElementById("audit-tbody");
@@ -776,9 +811,18 @@
       try {
         const res = await fetch("/v1/guard/scan", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ text })
         });
+        if (res.status === 401 || res.status === 503) {
+          showAuthBanner(
+            res.status === 503
+              ? "الخادم مغلق تلقائياً (503): المتغير MANEE_API_KEYS غير مضبوط."
+              : "مطلوب مفتاح API صالح (X-API-Key) لتشغيل الفحص."
+          );
+          return;
+        }
+        showAuthBanner("");
         const data = await res.json();
 
         const actionEl = document.getElementById("res-action");
@@ -841,6 +885,12 @@
 
     document.getElementById("scan-btn").addEventListener("click", runScan);
     document.getElementById("refresh-btn").addEventListener("click", refreshAll);
+    const keyInput = document.getElementById("api-key-input");
+    keyInput.value = getApiKey();
+    document.getElementById("save-key-btn").addEventListener("click", () => {
+      sessionStorage.setItem(STORAGE_KEY, keyInput.value.trim());
+      refreshAll();
+    });
 
     refreshAll();
   </script>

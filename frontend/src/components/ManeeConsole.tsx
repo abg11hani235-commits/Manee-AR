@@ -6,6 +6,7 @@ import {
   Code2,
   FileSearch,
   Globe,
+  KeyRound,
   Menu,
   RefreshCw,
   Shield,
@@ -23,7 +24,10 @@ import {
   fetchAuditEvents,
   fetchAuditSummary,
   fetchHealth,
+  getStoredApiKey,
   MANEE_API_URL,
+  ManeeApiError,
+  setStoredApiKey,
 } from "@/lib/api";
 import { COPY, NAV_ITEMS } from "@/lib/i18n";
 import type {
@@ -48,6 +52,10 @@ export function ManeeConsole() {
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(false);
+  const [apiKey, setApiKey] = useState<string>("");
+  const [apiKeyDraft, setApiKeyDraft] = useState<string>("");
+  const [authStatus, setAuthStatus] = useState<"ok" | "missing" | "unconfigured">("ok");
+  const [showKeyModal, setShowKeyModal] = useState<boolean>(false);
   const [summary, setSummary] = useState<AuditSummary | null>(null);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [auditFilter, setAuditFilter] = useState<string>("ALL");
@@ -56,34 +64,63 @@ export function ManeeConsole() {
   const t = COPY[locale];
   const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
 
+  useEffect(() => {
+    const initialKey = getStoredApiKey();
+    setApiKey(initialKey);
+    setApiKeyDraft(initialKey);
+  }, []);
+
   // Sync HTML dir & lang attributes whenever AR / EN changes
   useEffect(() => {
     document.documentElement.dir = locale === "ar" ? "rtl" : "ltr";
     document.documentElement.lang = locale;
   }, [locale]);
 
-  const loadTelemetry = useCallback(async (filterAction: string) => {
-    setRefreshing(true);
-    try {
-      const [h, s, ev] = await Promise.all([
-        fetchHealth(),
-        fetchAuditSummary(),
-        fetchAuditEvents(filterAction, 80),
-      ]);
-      setHealth(h);
-      setIsOnline(h.status === "ok");
-      setSummary(s);
-      setEvents(ev.events);
-    } catch {
-      setIsOnline(false);
-    } finally {
-      setRefreshing(false);
-    }
-  }, []);
+  const loadTelemetry = useCallback(
+    async (filterAction: string, overrideKey?: string) => {
+      setRefreshing(true);
+      const effectiveKey = overrideKey !== undefined ? overrideKey : getStoredApiKey();
+      try {
+        const h = await fetchHealth();
+        setHealth(h);
+        setIsOnline(h.status === "ok");
+
+        try {
+          const [s, ev] = await Promise.all([
+            fetchAuditSummary(effectiveKey),
+            fetchAuditEvents(filterAction, 80, effectiveKey),
+          ]);
+          setSummary(s);
+          setEvents(ev.events);
+          setAuthStatus("ok");
+        } catch (err) {
+          if (err instanceof ManeeApiError && err.status === 503) {
+            setAuthStatus("unconfigured");
+          } else if (err instanceof ManeeApiError && err.status === 401) {
+            setAuthStatus("missing");
+          }
+        }
+      } catch {
+        setIsOnline(false);
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     void loadTelemetry(auditFilter);
   }, [auditFilter, loadTelemetry]);
+
+  function handleSaveApiKey(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = apiKeyDraft.trim();
+    setStoredApiKey(trimmed);
+    setApiKey(trimmed);
+    setShowKeyModal(false);
+    void loadTelemetry(auditFilter, trimmed);
+  }
 
   // Lightweight background health heartbeat every 20s
   useEffect(() => {
@@ -246,6 +283,24 @@ export function ManeeConsole() {
               </span>
             </span>
 
+            {/* API Key Button */}
+            <button
+              type="button"
+              onClick={() => setShowKeyModal((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border text-xs font-medium transition-colors ${
+                authStatus === "missing"
+                  ? "border-amber-500/60 text-amber-300"
+                  : apiKey
+                  ? "border-emerald-500/40 text-emerald-300"
+                  : "border-border text-slate-300 hover:border-border-strong"
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">
+                {locale === "ar" ? "مفتاح API" : "API Key"}
+              </span>
+            </button>
+
             {/* Refresh */}
             <button
               type="button"
@@ -294,10 +349,62 @@ export function ManeeConsole() {
             </div>
           )}
 
+          {isOnline && (authStatus === "missing" || showKeyModal) && (
+            <form
+              onSubmit={handleSaveApiKey}
+              className="mb-5 rounded-xl border border-cyan-500/35 bg-surface px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="text-xs sm:text-sm text-slate-200">
+                <span className="font-semibold text-cyan-300">
+                  {locale === "ar"
+                    ? "مطلوب مفتاح Manee API (X-API-Key): "
+                    : "Manee API Key Required (X-API-Key): "}
+                </span>
+                <span className="text-slate-400">
+                  {locale === "ar"
+                    ? "أدخل مفتاحاً من MANEE_API_KEYS لتفعيل الفحص وسجل التدقيق المعزول لكل عميل."
+                    : "Enter a key from MANEE_API_KEYS to authorize scans and tenant-isolated audit telemetry."}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <input
+                  type="password"
+                  dir="ltr"
+                  value={apiKeyDraft}
+                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  placeholder="manee_live_..."
+                  aria-label="Manee API Key"
+                  className="flex-1 sm:w-64 rounded-lg bg-surface-inset border border-border-strong px-3 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors"
+                >
+                  {locale === "ar" ? "حفظ وتفعيل" : "Apply Key"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {isOnline && authStatus === "unconfigured" && (
+            <div
+              role="alert"
+              className="mb-5 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs sm:text-sm text-red-200"
+            >
+              {locale === "ar"
+                ? "الخادم مغلق تلقائياً (503): لم يتم ضبط المتغير MANEE_API_KEYS على خادم مَنيع."
+                : "Backend failed closed (503): MANEE_API_KEYS is empty/unset on the Manee proxy."}
+            </div>
+          )}
+
           {activeTab === "playground" && (
             <PlaygroundView
               locale={locale}
               onScanCompleted={() => void loadTelemetry(auditFilter)}
+              onAuthRequired={(status) => {
+                setAuthStatus(status === 503 ? "unconfigured" : "missing");
+                if (status === 401) setShowKeyModal(true);
+              }}
             />
           )}
           {activeTab === "overview" && (
