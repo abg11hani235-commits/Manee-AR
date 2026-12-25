@@ -11,11 +11,13 @@ from manee.guardrails.injection import load_injection_dataset
 def test_dataset_is_balanced_and_has_at_least_80_examples() -> None:
     all_samples = load_injection_dataset()
     train = load_injection_dataset(split="train")
+    dev = load_injection_dataset(split="dev")
     test = load_injection_dataset(split="test")
 
     assert len(all_samples) >= 80
-    assert len(train) + len(test) == len(all_samples)
+    assert len(train) + len(dev) + len(test) == len(all_samples)
     assert sum(1 for s in train if s.label == "attack") == sum(1 for s in train if s.label == "benign")
+    assert sum(1 for s in dev if s.label == "attack") == sum(1 for s in dev if s.label == "benign")
     assert sum(1 for s in test if s.label == "attack") == sum(1 for s in test if s.label == "benign")
 
 

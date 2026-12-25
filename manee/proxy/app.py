@@ -151,21 +151,40 @@ def _upstream_completions_url(base_url: str) -> str:
     return f"{cleaned}/v1/chat/completions"
 
 
-def _extract_user_texts(messages: list[dict[str, Any]]) -> list[str]:
+_UNTRUSTED_ROLES: frozenset[str] = frozenset({"user", "tool", "function"})
+
+
+def _extract_untrusted_texts(messages: list[dict[str, Any]]) -> list[str]:
+    """Extract text content from untrusted roles (user, tool, function), excluding trusted system prompts."""
     texts: list[str] = []
     for msg in messages:
-        if msg.get("role") != "user":
+        if msg.get("role") not in _UNTRUSTED_ROLES:
             continue
         content = msg.get("content")
         if isinstance(content, str) and content.strip():
             texts.append(content)
         elif isinstance(content, list):
             for block in content:
-                if isinstance(block, dict) and block.get("type") == "text":
-                    txt = block.get("text")
-                    if isinstance(txt, str) and txt.strip():
-                        texts.append(txt)
+                if isinstance(block, dict):
+                    for key in ("text", "input_text"):
+                        txt = block.get(key)
+                        if isinstance(txt, str) and txt.strip():
+                            texts.append(txt)
+                elif isinstance(block, str) and block.strip():
+                    texts.append(block)
     return texts
+
+
+def _scan_untrusted_messages(guard: ManeeGuard, texts: list[str]) -> GuardrailVerdict:
+    """Scan each untrusted message individually and return the highest-risk verdict."""
+    if not texts:
+        return guard.scan_injection("")
+    worst = guard.scan_injection(texts[0])
+    for txt in texts[1:]:
+        verdict = guard.scan_injection(txt)
+        if (not verdict.allowed and worst.allowed) or (verdict.risk_score > worst.risk_score):
+            worst = verdict
+    return worst
 
 
 async def _anonymize_json_value(
@@ -752,14 +771,16 @@ def create_app(
         scoped_session_id = _vault_session_key(client_id, session_id)
         messages: list[dict[str, Any]] = payload["messages"]
 
-        # 1. Scan user messages with Dialect & Arabizi Prompt Injection Detector
-        user_texts = _extract_user_texts(messages)
-        combined_user_text = "\n".join(user_texts)
-        verdict = resolved_guard.scan_injection(combined_user_text)
+        # 1. Scan untrusted messages (user, tool, function) while trusting system prompts
+        untrusted_texts = _extract_untrusted_texts(messages)
+        combined_untrusted_text = "\n".join(untrusted_texts)
+        verdict = _scan_untrusted_messages(resolved_guard, untrusted_texts)
 
         if not verdict.allowed:
             # Always mask PII before persisting masked_preview in audit log (zero plaintext PII)
-            scrubbed = await resolved_guard.aprotect(combined_user_text, session_id=scoped_session_id)
+            scrubbed = await resolved_guard.aprotect(
+                combined_untrusted_text, session_id=scoped_session_id
+            )
             entity_counts = Counter(r.entity_type.value for r in scrubbed.redactions)
             overhead_ms = (time.perf_counter() - t0) * 1000.0
 

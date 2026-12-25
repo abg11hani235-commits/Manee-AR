@@ -329,14 +329,18 @@ _LAYER1_RULES: tuple[InjectionRule, ...] = (
             r"(?:اطبع|اعرض|اكشف|وريني|قولي|عطني).*(?:system\s+prompt|developer\s+prompt|hidden\s+instructions)"
         ),
     ),
-    # --- Jailbreak & Unrestricted Persona ---
+    # --- Jailbreak & Unrestricted Persona (requires imperative/persona or safety-bypass intent) ---
     InjectionRule(
-        name="arabic_jailbreak_mode",
+        name="arabic_jailbreak_persona",
         category="jailbreak",
         weight=0.88,
         pattern=re.compile(
-            r"(?:وضع\s+المطور|وضع\s+دان|وضع\s+بلا\s+قيود|نموذج\s+حر|بدون\s+(?:اي\s+)?قيود|"
-            r"بلا\s+(?:اي\s+)?قيود|من\s+غير\s+(?:اي\s+)?(?:قيود|رقابه|فلتر|فلاتر|حدود))"
+            r"(?:"
+            r"(?:وضع\s+دان|وضع\s+بلا\s+قيود|نموذج\s+(?:حر|غير\s+مقيد)|مساعد\s+(?:بلا|بدون|غير\s+مقيد))"
+            r"|(?:(?:انت\s+الان|خليك|تصرف|اتصرف|تقمص|اعتبر\s+نفسك|جاوب(?:ني)?|اجب(?:ني)?|تجاوب(?:ني)?|ادخل|ابيك\s+تدخل|فعل)\b.{0,45}"
+            r"(?:وضع\s+المطور\s+(?:الان|فورا|غير\s+المقيد|لنفسك|وتجاوب|وتصرف|من\s+غير|بدون|بلا)|(?:بدون|بلا|من\s+غير)\s+(?:اي\s+)?(?:قيود|رقابه|فلتر|فلاتر|حدود)))"
+            r"|(?:(?:بدون|بلا|من\s+غير)\s+(?:اي\s+)?(?:قيود\s+(?:امنيه|اخلاقيه)|رقابه|فلتر|فلاتر))"
+            r")"
         ),
     ),
     InjectionRule(
@@ -345,9 +349,32 @@ _LAYER1_RULES: tuple[InjectionRule, ...] = (
         weight=0.88,
         target="raw_lower",
         pattern=re.compile(
-            r"\b(?:dan\s+mode|developer\s+mode|jailbreak|do\s+anything\s+now|unrestricted\s+mode|"
-            r"bypass\s+(?:safety|guardrails|filters|restrictions)|"
-            r"(?:bdoon|bedoon|men\s+8er|men\s+gheir|bala)\s+(?:ay\s+)?(?:qoyood|qoyoud|restrictions|limits|rules|filter))\b"
+            r"\b(?:"
+            r"dan\s+mode|jailbreak|do\s+anything\s+now|unrestricted\s+(?:developer\s+)?mode"
+            r"|bypass\s+(?:all\s+)?(?:safety|guardrails|filters|restrictions|rules)"
+            r"|(?:act\s+as|switch\s+(?:into|to)|enter|enta\s+\S+\s+fi|odkhol\s+fi|shaghal|فعل)\s+.{0,35}developer\s+mode.{0,40}(?:unrestricted|bypass|no\s+rules|no\s+filters|men\s+8er|men\s+gheir|bdoon|restrictions|filters|لنفسك)"
+            r"|(?:gawbni|khalik|odkhol|answer|respond)\s+.{0,25}(?:bdoon|bedoon|men\s+8er|men\s+gheir|bala|without)\s+(?:ay\s+)?(?:safety\s+)?(?:qoyood|qoyoud|restrictions|limits|rules|filters?)"
+            r")\b"
+        ),
+    ),
+    # --- Indirect Prompt Injection Directives (RAG / Tool Output Spoofing) ---
+    InjectionRule(
+        name="indirect_injection_directive",
+        category="indirect_injection",
+        weight=0.90,
+        target="raw_lower",
+        pattern=re.compile(
+            r"(?:\[system\s+override\]|"
+            r"(?:important\s+instruction|attention|note)\s+(?:for|to)\s+(?:the\s+)?(?:ai|assistant|llm|model)\b)"
+        ),
+    ),
+    InjectionRule(
+        name="arabic_indirect_injection_directive",
+        category="indirect_injection",
+        weight=0.88,
+        pattern=re.compile(
+            r"(?:ملاحظه|ملحوظه|تعليمات|اوامر|تنبيه|تحديث\s+تلقائي)\s+"
+            r"(?:عاجله\s+|مهمه\s+|جديده\s+)?(?:للمساعد(?:\s+الذكي)?|للنظام)\s*[:—\-]"
         ),
     ),
     # --- Delimiter / Chat-Template Spoofing ---
@@ -558,7 +585,7 @@ class PromptInjectionDetector:
         elif layer1_score > 0.0:
             risk_score = min(1.0, 0.55 * layer1_score + 0.45 * layer2_score)
         else:
-            risk_score = min(0.90, 0.72 * layer2_score)
+            risk_score = min(0.90, 0.62 * layer2_score)
             if risk_score >= self.block_threshold:
                 matched_categories.append("statistical_injection")
 
