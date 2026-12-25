@@ -22,6 +22,10 @@ export class ManeeApiError extends Error {
   }
 }
 
+export function getDefaultEnvApiKey(): string {
+  return (process.env.NEXT_PUBLIC_MANEE_API_KEY || "").trim();
+}
+
 export function getStoredApiKey(): string {
   if (typeof window !== "undefined") {
     const saved = window.sessionStorage.getItem(API_KEY_STORAGE_KEY);
@@ -29,7 +33,7 @@ export function getStoredApiKey(): string {
       return saved.trim();
     }
   }
-  return (process.env.NEXT_PUBLIC_MANEE_API_KEY || "").trim();
+  return getDefaultEnvApiKey();
 }
 
 export function setStoredApiKey(key: string): void {

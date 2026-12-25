@@ -25,6 +25,7 @@ import {
   fetchAuditEvents,
   fetchAuditSummary,
   fetchHealth,
+  getDefaultEnvApiKey,
   getStoredApiKey,
   MANEE_API_URL,
   ManeeApiError,
@@ -99,6 +100,25 @@ export function ManeeConsole() {
           if (err instanceof ManeeApiError && err.status === 503) {
             setAuthStatus("unconfigured");
           } else if (err instanceof ManeeApiError && err.status === 401) {
+            const envDefault = getDefaultEnvApiKey();
+            if (envDefault && effectiveKey !== envDefault && overrideKey === undefined) {
+              try {
+                const [s2, ev2] = await Promise.all([
+                  fetchAuditSummary(envDefault),
+                  fetchAuditEvents(filterAction, 80, envDefault),
+                ]);
+                setStoredApiKey("");
+                setApiKey(envDefault);
+                setApiKeyDraft(envDefault);
+                setSummary(s2);
+                setEvents(ev2.events);
+                setAuthStatus("ok");
+                setShowKeyBanner(false);
+                return;
+              } catch {
+                // Fall through to missing auth prompt
+              }
+            }
             setAuthStatus("missing");
           }
         }

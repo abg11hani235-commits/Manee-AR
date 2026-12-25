@@ -218,7 +218,13 @@ export function PlaygroundView({
           >
             <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold">{t.offlineBannerTitle}</p>
+              <p className="font-semibold">
+                {error.startsWith("HTTP 401")
+                  ? locale === "ar"
+                    ? "مفتاح Manee API غير مطابق لإعدادات الخادم (401)"
+                    : "Manee API key does not match server MANEE_API_KEYS (401)"
+                  : t.offlineBannerTitle}
+              </p>
               <p className="text-rose-700 mt-0.5 font-mono text-xs" dir="ltr">
                 {error}
               </p>
