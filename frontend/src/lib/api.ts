@@ -3,6 +3,7 @@ import type {
   AuditSummary,
   GuardScanResponse,
   HealthResponse,
+  LiveChatResult,
 } from "@/types/manee";
 
 export const MANEE_API_URL = (
@@ -126,4 +127,101 @@ export function fetchAuditEvents(
     undefined,
     { requiresAuth: true, apiKey }
   );
+}
+
+export async function sendLiveChatCompletion(
+  prompt: string,
+  options?: {
+    model?: string | null;
+    sessionId?: string;
+    apiKey?: string;
+  }
+): Promise<LiveChatResult> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  const resolvedKey = (options?.apiKey ?? getStoredApiKey()).trim();
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (resolvedKey) {
+    headers["X-API-Key"] = resolvedKey;
+  }
+  if (options?.sessionId) {
+    headers["X-Manee-Session-Id"] = options.sessionId;
+  }
+
+  const body: Record<string, unknown> = {
+    messages: [
+      {
+        role: "system",
+        content:
+          "You are a concise, helpful MENA banking & customer-support assistant. Reply in the same language as the user in 2 short sentences. Preserve any placeholder tokens like <AR_NAME_1>, <EG_NATIONAL_ID_1>, <SA_IQAMA_1>, <AE_EMIRATES_ID_1>, <IBAN_1>, <AR_PHONE_1> verbatim with angle brackets intact.",
+      },
+      { role: "user", content: prompt },
+    ],
+  };
+  if (options?.model) {
+    body.model = options.model;
+  }
+
+  try {
+    const res = await fetch(`${MANEE_API_URL}/v1/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+
+    const actionHeader = (res.headers.get("X-Manee-Action") || "ALLOW") as
+      | "ALLOW"
+      | "BLOCK"
+      | "REDACTED";
+    const piiCount = Number(res.headers.get("X-Manee-PII-Count") || "0");
+    const overheadMs = Number(res.headers.get("X-Manee-Overhead-Ms") || "0");
+    const sessionId = res.headers.get("X-Manee-Session-Id") || options?.sessionId || "";
+
+    if (res.status === 400) {
+      const errData = (await res.json().catch(() => ({}))) as {
+        error?: { message?: string; type?: string };
+      };
+      if (errData?.error?.type === "guardrail_violation") {
+        return {
+          blocked: true,
+          action: "BLOCK",
+          model: options?.model || "gemini",
+          reply: errData.error.message || "Blocked by Manee guardrail.",
+          pii_count: piiCount,
+          overhead_ms: overheadMs,
+          session_id: sessionId,
+        };
+      }
+    }
+
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      throw new ManeeApiError(
+        res.status,
+        `HTTP ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ""}`
+      );
+    }
+
+    const data = (await res.json()) as {
+      model?: string;
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const reply = data.choices?.[0]?.message?.content?.trim() || "";
+    return {
+      blocked: false,
+      action: actionHeader,
+      model: data.model || options?.model || "upstream",
+      reply,
+      pii_count: piiCount,
+      overhead_ms: overheadMs,
+      session_id: sessionId,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 }

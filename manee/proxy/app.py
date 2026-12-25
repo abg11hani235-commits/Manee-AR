@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -82,6 +83,9 @@ class ProxySettings(BaseModel):
     upstream_api_key: str = Field(
         default_factory=lambda: os.getenv("UPSTREAM_API_KEY", "").strip()
     )
+    upstream_default_model: str = Field(
+        default_factory=lambda: os.getenv("UPSTREAM_DEFAULT_MODEL", "").strip()
+    )
     api_keys: list[str] = Field(default_factory=_parse_api_keys)
     upstream_timeout_seconds: float = Field(
         default_factory=lambda: float(os.getenv("MANEE_UPSTREAM_TIMEOUT", "60.0"))
@@ -145,8 +149,11 @@ class GuardScanResponse(BaseModel):
 
 
 def _upstream_completions_url(base_url: str) -> str:
+    """Resolve an OpenAI-compatible chat completions URL across OpenAI, Google AI, Vertex AI, and gateways."""
     cleaned = base_url.rstrip("/")
-    if cleaned.endswith("/v1"):
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+    if cleaned.endswith(("/v1", "/openai", "/openapi", "/v1beta")):
         return f"{cleaned}/chat/completions"
     return f"{cleaned}/v1/chat/completions"
 
@@ -696,6 +703,8 @@ def create_app(
             "vault_store": type(resolved_guard.vault.store).__name__,
             "audit_store": type(resolved_audit).__name__,
             "upstream_configured": bool(cfg.upstream_base_url),
+            "upstream_ready": bool(cfg.upstream_base_url and cfg.upstream_api_key),
+            "upstream_default_model": cfg.upstream_default_model or None,
             "auth_configured": bool(cfg.api_keys),
         }
 
@@ -908,6 +917,11 @@ def create_app(
         )
         outbound_payload = dict(payload)
         outbound_payload["messages"] = sanitized_messages
+        if (
+            not isinstance(outbound_payload.get("model"), str)
+            or not outbound_payload["model"].strip()
+        ) and cfg.upstream_default_model:
+            outbound_payload["model"] = cfg.upstream_default_model
         if isinstance(outbound_payload.get("user"), str):
             res_user = await resolved_guard.aprotect(
                 outbound_payload["user"], session_id=scoped_session_id
@@ -1222,5 +1236,7 @@ def create_app(
 
     return app
 
+
+load_dotenv(override=False)
 
 app = create_app()

@@ -11,6 +11,19 @@ export interface HealthResponse {
   vault_store: string;
   audit_store: string;
   upstream_configured: boolean;
+  upstream_ready?: boolean;
+  upstream_default_model?: string | null;
+  auth_configured?: boolean;
+}
+
+export interface LiveChatResult {
+  blocked: boolean;
+  action: AuditAction;
+  model: string;
+  reply: string;
+  pii_count: number;
+  overhead_ms: number;
+  session_id: string;
 }
 
 export interface GuardScanEntity {

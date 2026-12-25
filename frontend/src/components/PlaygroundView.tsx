@@ -17,7 +17,7 @@ import {
 
 import { RiskGauge } from "@/components/RiskGauge";
 import { TokenText } from "@/components/TokenText";
-import { ManeeApiError, scanGuard } from "@/lib/api";
+import { ManeeApiError, scanGuard, sendLiveChatCompletion } from "@/lib/api";
 import {
   ACTION_META,
   CATEGORY_LABELS,
@@ -26,16 +26,20 @@ import {
   ENTITY_META,
   PLAYGROUND_PRESETS,
 } from "@/lib/i18n";
-import type { GuardScanResponse, Locale } from "@/types/manee";
+import type { GuardScanResponse, LiveChatResult, Locale } from "@/types/manee";
 
 interface PlaygroundViewProps {
   locale: Locale;
+  upstreamReady?: boolean;
+  defaultModel?: string | null;
   onScanCompleted: () => void;
   onAuthRequired?: (status: number) => void;
 }
 
 export function PlaygroundView({
   locale,
+  upstreamReady = false,
+  defaultModel = null,
   onScanCompleted,
   onAuthRequired,
 }: PlaygroundViewProps) {
@@ -45,8 +49,10 @@ export function PlaygroundView({
     PLAYGROUND_PRESETS[0].id
   );
   const [result, setResult] = useState<GuardScanResponse | null>(null);
+  const [liveResult, setLiveResult] = useState<LiveChatResult | null>(null);
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [liveLoading, setLiveLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function runScan(textToScan: string) {
@@ -54,6 +60,7 @@ export function PlaygroundView({
     if (!trimmed) return;
     setLoading(true);
     setError(null);
+    setLiveResult(null);
     setSelectedToken(null);
     try {
       const data = await scanGuard(trimmed);
@@ -66,6 +73,30 @@ export function PlaygroundView({
       setError(err instanceof Error ? err.message : "Scan failed");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function runLiveGemini(textToSend: string) {
+    const trimmed = textToSend.trim();
+    if (!trimmed) return;
+    setLiveLoading(true);
+    setError(null);
+    try {
+      const scanData = await scanGuard(trimmed);
+      setResult(scanData);
+      const chatData = await sendLiveChatCompletion(trimmed, {
+        model: defaultModel,
+        sessionId: scanData.session_id,
+      });
+      setLiveResult(chatData);
+      onScanCompleted();
+    } catch (err) {
+      if (err instanceof ManeeApiError && (err.status === 401 || err.status === 503)) {
+        onAuthRequired?.(err.status);
+      }
+      setError(err instanceof Error ? err.message : "Live LLM request failed");
+    } finally {
+      setLiveLoading(false);
     }
   }
 
@@ -156,15 +187,28 @@ export function PlaygroundView({
               <span>{t.emptyStageHint}</span>
             )}
           </div>
-          <button
-            type="button"
-            disabled={loading || !inputText.trim()}
-            onClick={() => void runScan(inputText)}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors shadow-sm"
-          >
-            <Play className="w-4 h-4 fill-current" />
-            {loading ? t.scanning : t.scanAction}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {upstreamReady && (
+              <button
+                type="button"
+                disabled={loading || liveLoading || !inputText.trim()}
+                onClick={() => void runLiveGemini(inputText)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-sm font-semibold transition-colors shadow-sm"
+              >
+                <Sparkles className="w-4 h-4 text-teal-600" />
+                {liveLoading ? t.sendingLiveChat : t.liveChatAction}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={loading || liveLoading || !inputText.trim()}
+              onClick={() => void runScan(inputText)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors shadow-sm"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              {loading ? t.scanning : t.scanAction}
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -421,12 +465,26 @@ export function PlaygroundView({
               </div>
 
               <div>
-                <div className="text-xs font-semibold text-emerald-700 mb-1.5 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  {t.userRestoredLabel}
+                <div className="text-xs font-semibold text-emerald-700 mb-1.5 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    {liveResult && !liveResult.blocked
+                      ? t.liveReplyLabel
+                      : t.userRestoredLabel}
+                  </span>
+                  {liveResult && !liveResult.blocked && (
+                    <span
+                      dir="ltr"
+                      className="font-mono text-[10px] font-semibold px-2 py-0.5 rounded bg-white text-teal-700 border border-teal-200"
+                    >
+                      {liveResult.model}
+                    </span>
+                  )}
                 </div>
                 <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs sm:text-sm text-emerald-950 leading-relaxed whitespace-pre-wrap break-words">
-                  {result.rehydrated_preview ?? result.masked_text}
+                  {liveResult && !liveResult.blocked
+                    ? liveResult.reply
+                    : result.rehydrated_preview ?? result.masked_text}
                 </div>
               </div>
             </div>

@@ -350,3 +350,113 @@ async def test_cors_middleware_and_scan_rehydration_preview() -> None:
     assert len(events) == 1
     assert "٢٩٩٠١٠١٠١١٢٣٤٥" not in events[0].masked_preview
 
+
+def test_upstream_completions_url_variants() -> None:
+    from manee.proxy.app import _upstream_completions_url
+
+    assert _upstream_completions_url("https://api.openai.com/v1") == (
+        "https://api.openai.com/v1/chat/completions"
+    )
+    assert _upstream_completions_url("https://generativelanguage.googleapis.com/v1beta/openai") == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+    assert _upstream_completions_url("https://generativelanguage.googleapis.com/v1beta/openai/") == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+    assert _upstream_completions_url(
+        "https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi"
+    ) == (
+        "https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi/chat/completions"
+    )
+    assert _upstream_completions_url("http://upstream.test") == (
+        "http://upstream.test/v1/chat/completions"
+    )
+    assert _upstream_completions_url("https://custom.local/v1/chat/completions") == (
+        "https://custom.local/v1/chat/completions"
+    )
+
+
+async def test_proxy_google_ai_gemini_openai_compatible_roundtrip() -> None:
+    from manee.pii.vault import InMemoryVaultStore
+    from manee.proxy.audit import InMemoryAuditStore
+    from manee.proxy.metrics import ManeeMetrics
+
+    settings = ProxySettings(
+        upstream_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        upstream_api_key="google-upstream-secret-test",
+        upstream_default_model="gemini-3.5-flash-lite",
+        api_keys=["manee-local-test-key"],
+    )
+    app = create_app(
+        settings=settings,
+        vault_store=InMemoryVaultStore(),
+        audit_store=InMemoryAuditStore(),
+        metrics=ManeeMetrics(),
+    )
+
+    captured_auth: list[str | None] = []
+    captured_body: list[dict] = []
+
+    with respx.mock(assert_all_called=True) as mock_router:
+        def _gemini_handler(request: httpx.Request) -> httpx.Response:
+            captured_auth.append(request.headers.get("authorization"))
+            body = json.loads(request.content.decode("utf-8"))
+            captured_body.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-gemini-test",
+                    "object": "chat.completion",
+                    "model": body["model"],
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "أهلاً <AR_NAME_1>، تم التحقق من <EG_NATIONAL_ID_1> بنجاح.",
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            )
+
+        mock_router.post(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        ).mock(side_effect=_gemini_handler)
+
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                health = await client.get("/health")
+                assert health.status_code == 200
+                hdata = health.json()
+                assert hdata["upstream_ready"] is True
+                assert hdata["upstream_default_model"] == "gemini-3.5-flash-lite"
+                assert "google-upstream-secret-test" not in health.text
+
+                resp = await client.post(
+                    "/v1/chat/completions",
+                    headers={"X-API-Key": "manee-local-test-key"},
+                    json={
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": "اسمي أحمد عبد الرحمن ورقمي القومي ٢٩٩٠١٠١٠١١٢٣٤٥",
+                            }
+                        ]
+                    },
+                )
+                assert resp.status_code == 200
+                assert resp.headers["X-Manee-Action"] == "REDACTED"
+                assert captured_auth == ["Bearer google-upstream-secret-test"]
+                assert captured_body[0]["model"] == "gemini-3.5-flash-lite"
+                sent_text = captured_body[0]["messages"][0]["content"]
+                assert "٢٩٩٠١٠١٠١١٢٣٤٥" not in sent_text
+                assert "<EG_NATIONAL_ID_1>" in sent_text
+
+                reply = resp.json()["choices"][0]["message"]["content"]
+                assert "أحمد عبد الرحمن" in reply
+                assert "٢٩٩٠١٠١٠١١٢٣٤٥" in reply
+
+

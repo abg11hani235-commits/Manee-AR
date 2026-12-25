@@ -190,6 +190,9 @@ export const COPY = {
     refresh: "تحديث",
     scanAction: "فحص وحماية",
     scanning: "جارٍ الفحص...",
+    liveChatAction: "إرسال حي إلى Gemini",
+    sendingLiveChat: "جارٍ الاتصال بـ Gemini...",
+    liveReplyLabel: "رد Gemini الحقيقي بعد فك التشفير عبر مَنيع",
     inputLabel: "أدخل نص المستخدم أو اختر سيناريو جاهزاً",
     inputPlaceholder:
       "اكتب رسالة باللغة العربية أو اللهجة المصرية/الخليجية أو الفرانكو تتضمن رقم قومي، إقامة، IBAN، أو محاولة Prompt Injection...",
@@ -241,6 +244,9 @@ export const COPY = {
     refresh: "Refresh",
     scanAction: "Scan & Protect",
     scanning: "Scanning...",
+    liveChatAction: "Send Live to Gemini",
+    sendingLiveChat: "Calling Gemini...",
+    liveReplyLabel: "Live Gemini Reply (Re-hydrated by Manee Vault)",
     inputLabel: "Enter user prompt or load a one-click scenario",
     inputPlaceholder:
       "Type an Arabic, dialectal, Arabizi, or mixed prompt containing National IDs, IBANs, phone numbers, or prompt injection attempts...",

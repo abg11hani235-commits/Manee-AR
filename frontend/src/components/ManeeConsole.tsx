@@ -429,6 +429,8 @@ export function ManeeConsole() {
           {activeTab === "playground" && (
             <PlaygroundView
               locale={locale}
+              upstreamReady={Boolean(health?.upstream_ready)}
+              defaultModel={health?.upstream_default_model ?? null}
               onScanCompleted={() => void loadTelemetry(auditFilter)}
               onAuthRequired={(status) => {
                 setAuthStatus(status === 503 ? "unconfigured" : "missing");
