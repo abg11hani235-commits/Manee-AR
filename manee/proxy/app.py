@@ -419,6 +419,93 @@ async def _deanonymize_chat_response(
     return payload
 
 
+def _invalid_request_response(
+    message: str,
+    *,
+    param: str | None = None,
+    code: str = "invalid_payload",
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "param": param,
+                "code": code,
+            }
+        },
+    )
+
+
+def _validate_chat_payload(payload: Any) -> JSONResponse | None:
+    """Validate OpenAI chat completions payload structure before guardrail processing."""
+    if not isinstance(payload, dict):
+        return _invalid_request_response("Request body must be a JSON object.", code="invalid_body")
+
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or len(messages) == 0:
+        return _invalid_request_response(
+            "Request must include a non-empty 'messages' array.",
+            param="messages",
+            code="invalid_messages",
+        )
+
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            return _invalid_request_response(
+                f"messages[{idx}] must be an object.",
+                param=f"messages[{idx}]",
+                code="invalid_message_item",
+            )
+        role = msg.get("role")
+        if not isinstance(role, str) or not role.strip():
+            return _invalid_request_response(
+                f"messages[{idx}].role must be a non-empty string.",
+                param=f"messages[{idx}].role",
+                code="invalid_message_role",
+            )
+        if "content" in msg and msg["content"] is not None and not isinstance(msg["content"], (str, list)):
+            return _invalid_request_response(
+                f"messages[{idx}].content must be a string, array, or null.",
+                param=f"messages[{idx}].content",
+                code="invalid_message_content",
+            )
+        if "name" in msg and msg["name"] is not None and not isinstance(msg["name"], str):
+            return _invalid_request_response(
+                f"messages[{idx}].name must be a string.",
+                param=f"messages[{idx}].name",
+                code="invalid_message_name",
+            )
+        if "tool_calls" in msg and msg["tool_calls"] is not None:
+            tcs = msg["tool_calls"]
+            if not isinstance(tcs, list) or any(not isinstance(tc, dict) for tc in tcs):
+                return _invalid_request_response(
+                    f"messages[{idx}].tool_calls must be an array of objects.",
+                    param=f"messages[{idx}].tool_calls",
+                    code="invalid_tool_calls",
+                )
+        if (
+            "function_call" in msg
+            and msg["function_call"] is not None
+            and not isinstance(msg["function_call"], dict)
+        ):
+            return _invalid_request_response(
+                f"messages[{idx}].function_call must be an object.",
+                param=f"messages[{idx}].function_call",
+                code="invalid_function_call",
+            )
+
+    if "user" in payload and payload["user"] is not None and not isinstance(payload["user"], str):
+        return _invalid_request_response(
+            "'user' must be a string.",
+            param="user",
+            code="invalid_user",
+        )
+
+    return None
+
+
 def _observability_headers(
     *,
     action: AuditAction,
@@ -754,18 +841,8 @@ def create_app(
                 },
             )
 
-        if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "error": {
-                        "message": "Request must include a 'messages' array.",
-                        "type": "invalid_request_error",
-                        "param": "messages",
-                        "code": "missing_messages",
-                    }
-                },
-            )
+        if (validation_err := _validate_chat_payload(payload)) is not None:
+            return validation_err
 
         session_id = x_manee_session_id or f"chat-{uuid.uuid4().hex[:12]}"
         scoped_session_id = _vault_session_key(client_id, session_id)
